@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-paper: #faf8f5;
+  --color-parchment: #f3efe8;
+  --color-sheet: #ffffff;
+  --color-rule: #e4ddd3;
+  --color-rule-strong: #cfc6b8;
+  --color-navy: #0f1e36;
+  --color-navy-accent: #1e3a8a;
+  --color-navy-tint: #eff6ff;
+  --color-slate-ink: #475569;
+  --color-emerald-ok: #15803d;
+  --color-emerald-tint: #ecfdf5;
+  --color-burgundy: #9f1239;
+  --color-burgundy-tint: #fff1f2;
+  --color-amber-warn: #b45309;
+  --color-amber-tint: #fffbeb;
+
+  --font-serif: var(--font-lora), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: #faf8f5;
+  color: #0f1e36;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: #0f1e36;
+  color: #faf8f5;
+}
+
+input,
+textarea,
+select {
+  caret-color: #0f1e36;
+}
+
+:focus-visible {
+  outline: 2px solid #1e3a8a;
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.nowrap-control {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Custom subtle scrollbars matching parchment palette */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #f3efe8;
+}
+::-webkit-scrollbar-thumb {
+  background: #cfc6b8;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+
+/* Print layout for A4 KYB Compliance Passport */
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f1e36 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-passport {
+    display: block !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
