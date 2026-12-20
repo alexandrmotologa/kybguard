@@ -44,6 +44,13 @@ input,
 textarea,
 select {
   caret-color: #0f1e36;
+  border-color: #64748b;
+}
+
+input:hover,
+textarea:hover,
+select:hover {
+  border-color: #0f1e36;
 }
 
 :focus-visible {

@@ -182,7 +182,12 @@ export default function WatchlistPage() {
               </div>
             </div>
 
-            <div className="overflow-x-auto rounded border border-rule bg-sheet">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Hybrid screening score breakdown table"
+              className="overflow-x-auto rounded border border-rule-strong bg-sheet focus-visible:outline-navy-accent"
+            >
               <table className="w-full min-w-[600px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-rule bg-paper font-medium text-slate-ink">
@@ -275,7 +280,12 @@ export default function WatchlistPage() {
           {loading ? (
             <p className="text-xs text-slate-ink">Loading watchlist...</p>
           ) : (
-            <div className="max-h-[420px] overflow-auto rounded border border-rule bg-sheet">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Watchlist entries table"
+              className="max-h-[420px] overflow-auto rounded border border-rule-strong bg-sheet focus-visible:outline-navy-accent"
+            >
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="sticky top-0 border-b border-rule bg-paper font-medium text-slate-ink">

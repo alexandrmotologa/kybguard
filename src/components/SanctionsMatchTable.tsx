@@ -16,7 +16,12 @@ export function SanctionsMatchTable({ results }: { results: SubjectScreeningResu
       {results.length === 0 ? (
         <p className="text-sm text-slate-ink">No subjects screened for this dossier.</p>
       ) : (
-        <div className="overflow-x-auto rounded border border-rule bg-sheet">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Sanctions screening results table"
+          className="overflow-x-auto rounded border border-rule-strong bg-sheet focus-visible:outline-navy-accent"
+        >
           <table className="w-full min-w-[540px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-rule bg-paper text-xs font-medium text-slate-ink">
