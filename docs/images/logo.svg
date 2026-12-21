@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="squircle-clip">
+      <rect x="24" y="24" width="976" height="976" rx="220" />
+    </clipPath>
+
+    <linearGradient id="cyan-optic" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f5ff"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+
+    <linearGradient id="amber-tip" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+
+    <filter id="soft-depth" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0f172a" flood-opacity="0.14" />
+    </filter>
+  </defs>
+
+  <!-- White Squircle Container -->
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="#ffffff" stroke="#e2e8f0" stroke-width="6" />
+
+  <g clip-path="url(#squircle-clip)">
+    <g transform="translate(512, 512)" filter="url(#soft-depth)">
+
+      <!-- Hexagonal Architectural Gateway Frame -->
+      <polygon points="0,-404 350,-202 350,202 0,404 -350,202 -350,-202"
+        fill="none" stroke="#0f172a" stroke-width="38" stroke-linejoin="round" />
+
+      <polygon points="0,-368 318,-184 318,184 0,368 -318,184 -318,-184"
+        fill="none" stroke="#0284c7" stroke-width="4" opacity="0.45" stroke-dasharray="16,12" />
+
+      <!-- Symmetrical Origami Watchful Stag (Antler UBO Graph Metaphor) -->
+      <g transform="translate(0, 22)">
+
+        <!-- 100% Watertight Solid Base Silhouette -->
+        <path d="
+          M 0,-118
+          L -28,-132 L -46,-184 L -70,-232 L -116,-328
+          L -82,-276 L -98,-248 L -150,-276 L -206,-256 L -152,-226 L -88,-212
+          L -68,-170 L -144,-166 L -116,-138 L -58,-130 L -38,-96
+          L 0,-108
+          L 38,-96 L 58,-130 L 116,-138 L 144,-166 L 68,-170
+          L 88,-212 L 152,-226 L 206,-256 L 150,-276 L 98,-248 L 82,-276
+          L 116,-328 L 70,-232 L 46,-184 L 28,-132
+          Z" fill="#0f172a" />
+
+        <path d="
+          M 0,-116
+          L -64,-106 L -132,-112 L -206,-86 L -152,-44 L -94,-50
+          L -126,12 L -108,88 L -78,144 L -102,190 L -146,222 L -74,296 L 0,320
+          L 74,296 L 146,222 L 102,190 L 78,144 L 108,88 L 126,12
+          L 94,-50 L 152,-44 L 206,-86 L 132,-112 L 64,-106
+          Z" fill="#0b0f19" />
+
+        <!-- Left Branching Antler (Connected Solid Beams) -->
+        <polygon points="-24,-102 -68,-170 -70,-232 -46,-184" fill="#1e293b" />
+        <polygon points="-70,-232 -116,-328 -82,-276 -52,-206" fill="#334155" />
+        <polygon points="-46,-184 -88,-212 -152,-226 -110,-244 -68,-170" fill="#475569" />
+        <polygon points="-152,-226 -206,-256 -150,-276 -110,-244" fill="#64748b" />
+        <polygon points="-38,-96 -58,-130 -116,-138 -144,-166 -68,-170" fill="#334155" />
+        <polygon points="-116,-328 -96,-296 -82,-276" fill="url(#cyan-optic)" />
+        <polygon points="-206,-256 -170,-266 -150,-276" fill="url(#amber-tip)" />
+        <polygon points="-144,-166 -114,-160 -116,-138" fill="url(#cyan-optic)" />
+
+        <!-- Right Branching Antler (Symmetric Light/Shadow) -->
+        <polygon points="24,-102 68,-170 70,-232 46,-184" fill="#0f172a" />
+        <polygon points="70,-232 116,-328 82,-276 52,-206" fill="#1e293b" />
+        <polygon points="46,-184 88,-212 152,-226 110,-244 68,-170" fill="#334155" />
+        <polygon points="152,-226 206,-256 150,-276 110,-244" fill="#475569" />
+        <polygon points="38,-96 58,-130 116,-138 144,-166 68,-170" fill="#1e293b" />
+        <polygon points="116,-328 96,-296 82,-276" fill="url(#cyan-optic)" />
+        <polygon points="206,-256 170,-266 150,-276" fill="url(#amber-tip)" />
+        <polygon points="144,-166 114,-160 116,-138" fill="url(#cyan-optic)" />
+
+        <!-- Antler Vertex Nodes (UBO Graph Junctions) -->
+        <circle cx="-68" cy="-214" r="8" fill="#00f5ff" />
+        <circle cx="68" cy="-214" r="8" fill="#00f5ff" />
+        <circle cx="-116" cy="-328" r="7" fill="#00f5ff" />
+        <circle cx="116" cy="-328" r="7" fill="#00f5ff" />
+        <circle cx="-206" cy="-256" r="7" fill="#fbbf24" />
+        <circle cx="206" cy="-256" r="7" fill="#fbbf24" />
+
+        <!-- Alert Ears -->
+        <polygon points="-78,-84 -206,-86 -132,-112" fill="#334155" />
+        <polygon points="-78,-84 -152,-44 -206,-86" fill="#1e293b" />
+        <polygon points="-100,-76 -172,-78 -134,-58" fill="#64748b" />
+
+        <polygon points="78,-84 206,-86 132,-112" fill="#1e293b" />
+        <polygon points="78,-84 152,-44 206,-86" fill="#0f172a" />
+        <polygon points="100,-76 172,-78 134,-58" fill="#475569" />
+
+        <!-- Muscular Flowing Neck & Heraldic Chest Plate -->
+        <polygon points="0,148 -78,144 -102,190 -146,222 -74,296 0,320" fill="#1e293b" />
+        <polygon points="0,148 78,144 102,190 146,222 74,296 0,320" fill="#0f172a" />
+        <polygon points="0,174 -68,208 0,278" fill="#334155" />
+        <polygon points="0,174 68,208 0,278" fill="#1e293b" />
+        <!-- Central Verification Diamond Crest -->
+        <polygon points="0,206 -22,238 0,270 22,238" fill="url(#cyan-optic)" />
+        <polygon points="0,220 -10,238 0,256 10,238" fill="#0f172a" />
+
+        <!-- Forehead & Crown Mesh -->
+        <polygon points="0,-116 -64,-106 -38,-40 0,-34" fill="#475569" />
+        <polygon points="0,-116 64,-106 38,-40 0,-34" fill="#334155" />
+        <polygon points="-64,-106 -94,-50 -38,-40" fill="#334155" />
+        <polygon points="64,-106 94,-50 38,-40" fill="#1e293b" />
+
+        <!-- Cheekbones & Jaw (Regal Angular Stag Structure) -->
+        <polygon points="-94,-50 -126,12 -78,30 -38,-40" fill="#1e293b" />
+        <polygon points="94,-50 126,12 78,30 38,-40" fill="#0f172a" />
+        <polygon points="-126,12 -108,88 -56,68 -78,30" fill="#334155" />
+        <polygon points="126,12 108,88 56,68 78,30" fill="#1e293b" />
+        <polygon points="-108,88 -78,144 -34,126 -56,68" fill="#1e293b" />
+        <polygon points="108,88 78,144 34,126 56,68" fill="#0f172a" />
+
+        <!-- Nasal Bridge (Volumetric Titanium-Slate) -->
+        <polygon points="0,-34 -38,-40 -26,76 0,94" fill="#64748b" />
+        <polygon points="0,-34 38,-40 26,76 0,94" fill="#475569" />
+        <polygon points="-38,-40 -56,68 -26,76" fill="#334155" />
+        <polygon points="38,-40 56,68 26,76" fill="#1e293b" />
+
+        <!-- Lateral Muzzle Pads -->
+        <polygon points="0,94 -26,76 -56,68 -34,126 0,136" fill="#94a3b8" />
+        <polygon points="0,94 26,76 56,68 34,126 0,136" fill="#64748b" />
+        <polygon points="-34,126 0,136 0,168 -52,150" fill="#334155" />
+        <polygon points="34,126 0,136 0,168 52,150" fill="#1e293b" />
+
+        <!-- Nose Shield -->
+        <polygon points="0,104 -28,116 0,142 28,116" fill="#0b0f19" />
+        <polygon points="0,104 -14,114 0,122 14,114" fill="#475569" />
+
+        <!-- Forehead Brow Crest -->
+        <polygon points="0,-96 -14,-66 0,-46 14,-66" fill="url(#cyan-optic)" />
+        <polygon points="0,-86 -6,-66 0,-56 6,-66" fill="#ffffff" opacity="0.88" />
+
+        <!-- Sharp Almond Eyes (Focused Upward Cant, Single Crisp Pupil) -->
+        <polygon points="-92,-28 -44,-4 -56,12 -86,-2" fill="#0b0f19" />
+        <polygon points="-85,-22 -49,-4 -58,7 -81,-3" fill="url(#cyan-optic)" />
+        <polygon points="-71,-15 -65,-12 -68,2 -73,-1" fill="#0b0f19" />
+
+        <polygon points="92,-28 44,-4 56,12 86,-2" fill="#0b0f19" />
+        <polygon points="85,-22 49,-4 58,7 81,-3" fill="url(#cyan-optic)" />
+        <polygon points="71,-15 65,-12 68,2 73,-1" fill="#0b0f19" />
+
+      </g>
+    </g>
+  </g>
+</svg>

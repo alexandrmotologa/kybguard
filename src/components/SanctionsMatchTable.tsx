@@ -28,8 +28,8 @@ export function SanctionsMatchTable({ results }: { results: SubjectScreeningResu
                 <th className="px-3 py-2.5">Subject</th>
                 <th className="px-3 py-2.5">Normalized</th>
                 <th className="px-3 py-2.5">Closest entry</th>
-                <th className="px-3 py-2.5 text-right">Lex / Vec / Score</th>
-                <th className="px-3 py-2.5 text-right">Status</th>
+                <th className="whitespace-nowrap px-3 py-2.5 text-right">Lex / Vec / Score</th>
+                <th className="whitespace-nowrap px-3 py-2.5 text-right">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-rule">
@@ -57,7 +57,7 @@ export function SanctionsMatchTable({ results }: { results: SubjectScreeningResu
                         <span className="text-xs text-slate-ink">None</span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-right align-top font-mono text-xs tabular-nums text-navy">
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right align-top font-mono text-xs tabular-nums text-navy">
                       {top ? (
                         <span>
                           {top.lexical_score.toFixed(2)} / {top.cosine_similarity.toFixed(2)} /{" "}

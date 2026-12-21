@@ -370,10 +370,8 @@ export default function ComplianceDeskPage() {
 
                   <UboOwnershipTree summary={selected.ubo_summary} />
 
-                  <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-                    <SanctionsMatchTable results={selected.screening_results} />
-                    <DiscrepancyList findings={selected.discrepancies} />
-                  </div>
+                  <SanctionsMatchTable results={selected.screening_results} />
+                  <DiscrepancyList findings={selected.discrepancies} />
 
                   <DecisionGate
                     key={selected.dossier_id}
