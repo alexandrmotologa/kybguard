@@ -539,14 +539,15 @@ class KybStorage:
             updated_at=get("updated_at"),
         )
 
-    def save_dossier(self, dossier: DossierRecord) -> DossierRecord:
+    def save_dossier(self, dossier: DossierRecord, *, skip_if_exists: bool = False) -> DossierRecord | None:
         self.ensure_workspace(dossier.workspace_id)
         if self.backend == "sqlite":
             assert self._conn is not None
+            insert_sql = "INSERT OR IGNORE" if skip_if_exists else "INSERT"
             with self._sqlite_lock:
-                self._conn.execute(
-                    """
-                    INSERT INTO kybguard_dossiers (
+                cur = self._conn.execute(
+                    f"""
+                    {insert_sql} INTO kybguard_dossiers (
                         dossier_id, workspace_id, company_name, registration_id, jurisdiction,
                         iban, iban_country, declared_payload, registry_payload, ubo_summary,
                         screening_results, discrepancies, compliance_memo, risk_score, risk_tier,
@@ -577,6 +578,8 @@ class KybStorage:
                         dossier.updated_at,
                     ),
                 )
+                if skip_if_exists and cur.rowcount == 0:
+                    return None
                 for node in dossier.ubo_summary.nodes:
                     self._conn.execute(
                         """
@@ -640,13 +643,23 @@ class KybStorage:
             }
             for node in dossier.ubo_summary.nodes
         ]
+        prefer_header = (
+            "resolution=ignore-duplicates,return=representation"
+            if skip_if_exists
+            else "return=representation"
+        )
         with httpx.Client(timeout=10.0) as client:
+            params = {"on_conflict": "dossier_id"} if skip_if_exists else None
             resp = client.post(
                 self._sb_url("kybguard_dossiers"),
-                headers=self._sb_headers(prefer="return=representation"),
+                headers=self._sb_headers(prefer=prefer_header),
+                params=params,
                 json=[payload],
             )
             resp.raise_for_status()
+            rows = resp.json()
+            if skip_if_exists and not rows:
+                return None
             if nodes_rows:
                 n_resp = client.post(
                     self._sb_url("kybguard_ubo_nodes"),
@@ -654,7 +667,7 @@ class KybStorage:
                     json=nodes_rows,
                 )
                 n_resp.raise_for_status()
-            return self._row_to_dossier(resp.json()[0])
+            return self._row_to_dossier(rows[0])
 
     def list_dossiers(
         self,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import ipaddress
 import os
@@ -62,7 +63,9 @@ def _run_dossier_pipeline(
     storage: KybStorage,
     settings: Settings,
     req: DossierCreateRequest,
-) -> DossierRecord:
+    *,
+    fixed_dossier_id: str | None = None,
+) -> DossierRecord | None:
     try:
         ubo_summary = resolve_ubo_graph(
             applicant_name=req.declared.company_name,
@@ -137,7 +140,7 @@ def _run_dossier_pipeline(
     )
 
     now = utc_now_iso()
-    dossier_id = f"KYB-{uuid.uuid4().hex[:8].upper()}"
+    dossier_id = fixed_dossier_id or f"KYB-{uuid.uuid4().hex[:8].upper()}"
     record = DossierRecord(
         dossier_id=dossier_id,
         workspace_id=req.workspace_id,
@@ -161,7 +164,9 @@ def _run_dossier_pipeline(
         created_at=now,
         updated_at=now,
     )
-    saved = storage.save_dossier(record)
+    saved = storage.save_dossier(record, skip_if_exists=fixed_dossier_id is not None)
+    if saved is None:
+        return None
     storage.record_audit_event(
         workspace_id=req.workspace_id,
         event_type="dossier.created",
@@ -194,9 +199,11 @@ def create_app(
             return 0
         storage.ensure_workspace(workspace_id, label="EU Compliance Demo Desk", is_demo=True)
         created = 0
-        for req in build_seed_dossiers(workspace_id):
-            _run_dossier_pipeline(storage, cfg, req)
-            created += 1
+        for idx, req in enumerate(build_seed_dossiers(workspace_id), start=1):
+            digest = hashlib.sha256(f"{workspace_id}:{idx}:{req.declared.company_name}".encode()).hexdigest()
+            seed_id = f"KYB-SEED-{digest[:6].upper()}"
+            if _run_dossier_pipeline(storage, cfg, req, fixed_dossier_id=seed_id) is not None:
+                created += 1
         return created
 
     if auto_seed:
@@ -328,7 +335,9 @@ def create_app(
     @app.post("/api/dossiers", response_model=DossierRecord, status_code=201)
     def create_dossier(request: Request, payload: DossierCreateRequest) -> DossierRecord:
         enforce_rate_limit(request, "create_dossier")
-        return _run_dossier_pipeline(storage, cfg, payload)
+        created = _run_dossier_pipeline(storage, cfg, payload)
+        assert created is not None
+        return created
 
     @app.get("/api/dossiers/{dossier_id}", response_model=DossierRecord)
     def get_dossier(
