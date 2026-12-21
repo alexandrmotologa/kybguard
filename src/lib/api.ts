@@ -151,14 +151,16 @@ export function parseRegistryExtract(
 export function previewUboGraph(
   applicantName: string,
   edges: OwnershipEdgeInput[],
+  directors: string[] = [],
 ): Promise<UboSummary> {
-  return requestJson<UboSummary>(
-    `/api/ubo/preview?applicant_name=${encodeURIComponent(applicantName)}`,
-    {
-      method: "POST",
-      body: JSON.stringify(edges),
-    },
-  );
+  return requestJson<UboSummary>("/api/ubo/preview", {
+    method: "POST",
+    body: JSON.stringify({
+      applicant_name: applicantName,
+      edges,
+      directors,
+    }),
+  });
 }
 
 export function fetchWatchlist(workspaceId = DEFAULT_WORKSPACE): Promise<WatchlistEntry[]> {

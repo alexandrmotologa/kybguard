@@ -489,3 +489,168 @@ def test_api_end_to_end_lifecycle(tmp_path: Path) -> None:
     a_csv = client.get("/api/audit/export/csv", params={"workspace_id": "test-desk"})
     assert a_csv.status_code == 200
     assert "event_type" in a_csv.text
+
+
+# ------------------------------------------------------------------ Regression Tests (Audit Fixes)
+
+
+def test_ubo_case_insensitive_intermediate_and_duplicate_edge_guard() -> None:
+    # Different casing on intermediate holding still aggregates into exact 25.00% diamond
+    summary = resolve_ubo_graph(
+        "Target GmbH",
+        [
+            OwnershipEdgeInput(
+                owner_name="HoldCo Nord GmbH",
+                owner_type="legal_entity",
+                target_name="Target GmbH",
+                ownership_pct="40",
+            ),
+            OwnershipEdgeInput(
+                owner_name="HoldCo Sud AG",
+                owner_type="legal_entity",
+                target_name="Target GmbH",
+                ownership_pct="30",
+            ),
+            OwnershipEdgeInput(
+                owner_name="Anna Becker",
+                owner_type="natural_person",
+                target_name="holdco nord gmbh",
+                ownership_pct="40",
+            ),
+            OwnershipEdgeInput(
+                owner_name="anna becker",
+                owner_type="natural_person",
+                target_name="HOLDCO SUD AG",
+                ownership_pct="30",
+            ),
+        ],
+    )
+    assert len(summary.ubos) == 1
+    assert summary.ubos[0].effective_stake_pct == "25.00"
+    assert len(summary.ubos[0].paths) == 2
+
+    # Duplicate (owner, target) edge rejected
+    with pytest.raises(OwnershipGraphError, match="Duplicate"):
+        resolve_ubo_graph(
+            "Target GmbH",
+            [
+                OwnershipEdgeInput(
+                    owner_name="Owner X",
+                    owner_type="natural_person",
+                    target_name="Target GmbH",
+                    ownership_pct="30",
+                ),
+                OwnershipEdgeInput(
+                    owner_name="owner x",
+                    owner_type="natural_person",
+                    target_name="target gmbh",
+                    ownership_pct="20",
+                ),
+            ],
+        )
+
+
+def test_ubo_exact_decimal_no_intermediate_rounding_drift() -> None:
+    # Three 1/3 paths summing to 100.00% (33.3333 * 3 -> ~99.9999, rounds to 100.00)
+    summary = resolve_ubo_graph(
+        "Precision AG",
+        [
+            OwnershipEdgeInput(
+                owner_name="H1", owner_type="legal_entity", target_name="Precision AG", ownership_pct="50"
+            ),
+            OwnershipEdgeInput(
+                owner_name="H2", owner_type="legal_entity", target_name="Precision AG", ownership_pct="50"
+            ),
+            OwnershipEdgeInput(
+                owner_name="Elena", owner_type="natural_person", target_name="H1", ownership_pct="25.0001"
+            ),
+            OwnershipEdgeInput(
+                owner_name="Elena", owner_type="natural_person", target_name="H2", ownership_pct="24.9999"
+            ),
+        ],
+    )
+    assert len(summary.ubos) == 1
+    assert summary.ubos[0].effective_stake_pct == "25.00"
+    assert summary.ubos[0].effective_stake_bps == 2500
+
+
+def test_director_name_order_insensitivity_and_iban_length() -> None:
+    declared = DeclaredPayload(
+        company_name="Carpatia SRL",
+        registration_id="J40/1/2025",
+        jurisdiction="RO",
+        iban="DE8937040044053201",  # Only 18 chars; German IBANs must be 22 chars
+        directors=["Popescu Ștefan"],
+    )
+    registry = RegistryPayload(
+        company_name="Carpatia SRL",
+        registration_id="J40/1/2025",
+        jurisdiction="RO",
+        directors=["Ștefan Popescu"],
+    )
+    ubo = resolve_ubo_graph("Carpatia SRL", [])
+    findings, _, _ = detect_discrepancies(declared, registry, ubo)
+    codes = {f.code for f in findings}
+    assert "director_missing_in_registry" not in codes
+    assert "director_omitted_in_declaration" not in codes
+    assert "invalid_iban_checksum" in codes
+
+
+def test_parse_missing_jurisdiction_warns_instead_of_defaulting_de() -> None:
+    parsed, fmt, warnings = parse_registry_extract(
+        json.dumps({"company_name": "Mystery Entity SRL", "registration_id": "RO12345"}),
+        "extract.json",
+    )
+    assert fmt == "json"
+    assert parsed.jurisdiction == "XX"
+    assert any("jurisdiction" in w.lower() for w in warnings)
+
+    csv_parsed, csv_fmt, csv_warnings = parse_registry_extract(
+        "company_name,registration_id\nCsv Entity BV,NL999\n",
+        "extract.csv",
+    )
+    assert csv_fmt == "csv"
+    assert csv_parsed.jurisdiction == "XX"
+    assert any("jurisdiction" in w.lower() for w in csv_warnings)
+
+
+def test_webhook_blocks_when_secret_missing(tmp_path: Path) -> None:
+    from kybguard.webhook import dispatch_signed_webhook
+
+    settings = _make_settings(tmp_path, webhook_secret="", allow_http_webhook=True)
+    res = dispatch_signed_webhook(
+        settings,
+        "http://127.0.0.1:9999/hook",
+        "kyb.dossier.escalated",
+        {"dossier_id": "KYB-TEST"},
+    )
+    assert res.status == "blocked"
+    assert res.signature == ""
+    assert "KYBGUARD_WEBHOOK_SECRET" in (res.error_message or "")
+
+
+def test_ubo_preview_accepts_directors_fallback(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings, auto_seed=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/ubo/preview",
+        json={
+            "applicant_name": "Dispersed SaaS AG",
+            "edges": [
+                {
+                    "owner_name": "Minor A",
+                    "owner_type": "natural_person",
+                    "target_name": "Dispersed SaaS AG",
+                    "ownership_pct": "20",
+                }
+            ],
+            "directors": ["Claire Moreau"],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["fallback_triggered"] is True
+    assert data["ubos"][0]["entity_name"] == "Claire Moreau"
+    assert data["ubos"][0]["control_basis"] == "senior_management_fallback"

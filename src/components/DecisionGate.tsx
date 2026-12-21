@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, Send } from "lucide-react";
+import { Check, Copy, Loader2, Send } from "lucide-react";
 import { dispatchWebhook, submitDecision } from "@/lib/api";
-import { formatDateTime } from "@/lib/scenarios";
+import { formatDateTime, formatStatusLabel } from "@/lib/scenarios";
 import type { DecisionAction, DossierRecord, WebhookDispatchRecord } from "@/lib/types";
 
 interface DecisionGateProps {
@@ -13,13 +13,23 @@ interface DecisionGateProps {
   onWebhookRecorded: (record: WebhookDispatchRecord) => void;
 }
 
+function initialDecisionForStatus(status: DossierRecord["status"]): DecisionAction {
+  if (status === "approved" || status === "rejected" || status === "escalated_hold") {
+    return status;
+  }
+  if (status === "cleared") {
+    return "approved";
+  }
+  return "hitl_review";
+}
+
 export function DecisionGate({
   dossier,
   webhooks,
   onDossierUpdated,
   onWebhookRecorded,
 }: DecisionGateProps) {
-  const [decision, setDecision] = useState<DecisionAction>("hitl_review");
+  const [decision, setDecision] = useState<DecisionAction>(() => initialDecisionForStatus(dossier.status));
   const [reviewerName, setReviewerName] = useState(dossier.reviewer_name ?? "");
   const [decisionNote, setDecisionNote] = useState(dossier.decision_note ?? "");
   const [saving, setSaving] = useState(false);
@@ -29,6 +39,9 @@ export function DecisionGate({
   const [webhookEvent, setWebhookEvent] = useState("kyb.dossier.escalated");
   const [sendingWebhook, setSendingWebhook] = useState(false);
   const [webhookFeedback, setWebhookFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const isOverride = Boolean(dossier.decided_at && (dossier.status === "approved" || dossier.status === "rejected"));
 
   async function handleDecisionSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -50,7 +63,7 @@ export function DecisionGate({
         decision_note: decisionNote.trim(),
       });
       onDossierUpdated(updated);
-      setFeedback({ kind: "ok", text: `Decision saved as ${updated.status.replace(/_/g, " ")}.` });
+      setFeedback({ kind: "ok", text: `Decision saved as ${formatStatusLabel(updated.status)}.` });
     } catch (err) {
       setFeedback({
         kind: "error",
@@ -81,7 +94,7 @@ export function DecisionGate({
       } else {
         setWebhookFeedback({
           kind: "error",
-          text: `${record.status === "blocked" ? "Blocked by SSRF policy" : "Delivery failed"}: ${record.error_message ?? "Unknown error"}`,
+          text: `${record.status === "blocked" ? "Blocked by policy" : "Delivery failed"}: ${record.error_message ?? "Unknown error"}`,
         });
       }
     } catch (err) {
@@ -94,12 +107,29 @@ export function DecisionGate({
     }
   }
 
+  async function handleCopySignature(id: string, signature: string) {
+    try {
+      await navigator.clipboard.writeText(signature);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1600);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  }
+
   return (
     <div className="no-print grid grid-cols-1 gap-4 lg:grid-cols-2">
       <section aria-labelledby="decision-gate-heading" className="rounded border border-rule bg-parchment p-4 sm:p-5">
-        <h2 id="decision-gate-heading" className="font-serif text-lg font-semibold text-navy">
-          Officer sign-off
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="decision-gate-heading" className="font-serif text-lg font-semibold text-navy">
+            Officer sign-off
+          </h2>
+          {isOverride ? (
+            <span className="nowrap-control rounded border border-amber-warn/35 bg-amber-tint px-2 py-0.5 text-[11px] font-medium text-amber-warn">
+              Overrides {formatStatusLabel(dossier.status)}
+            </span>
+          ) : null}
+        </div>
 
         <form onSubmit={handleDecisionSubmit} className="mt-3 space-y-3">
           <div>
@@ -170,7 +200,7 @@ export function DecisionGate({
             className="nowrap-control inline-flex items-center gap-2 rounded border border-navy bg-navy px-4 py-2 text-sm font-medium text-paper transition-colors hover:bg-navy-accent disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-            <span>Record decision</span>
+            <span>{isOverride ? "Update recorded decision" : "Record decision"}</span>
           </button>
         </form>
       </section>
@@ -242,14 +272,36 @@ export function DecisionGate({
         {webhooks.length > 0 ? (
           <div className="mt-4 border-t border-rule pt-3">
             <h3 className="text-xs font-semibold text-navy">Recent deliveries</h3>
-            <ul className="mt-2 max-h-36 space-y-1.5 overflow-y-auto text-xs">
+            <ul className="mt-2 max-h-44 space-y-1.5 overflow-y-auto text-xs" tabIndex={0} role="region" aria-label="Webhook delivery history">
               {webhooks.map((wh) => (
                 <li key={wh.id} className="rounded border border-rule bg-sheet p-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-medium text-navy">{wh.status}</span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                      <span className="font-semibold text-navy">{wh.status}</span>
+                      {wh.http_status ? <span className="text-slate-ink">HTTP {wh.http_status}</span> : null}
+                      <span className="text-slate-ink">{wh.event_type}</span>
+                    </div>
                     <span className="text-[11px] text-slate-ink">{formatDateTime(wh.created_at)}</span>
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-slate-ink">{wh.target_url}</div>
+                  {wh.signature ? (
+                    <div className="mt-1 flex items-center justify-between gap-2 border-t border-rule pt-1 font-mono text-[10px] text-slate-ink">
+                      <span className="truncate">{wh.signature.slice(0, 26)}...</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopySignature(wh.id, wh.signature)}
+                        className="nowrap-control inline-flex items-center gap-1 rounded border border-rule px-1.5 py-0.5 text-[10px] text-navy hover:border-navy"
+                        aria-label={`Copy HMAC signature for ${wh.event_type}`}
+                      >
+                        {copiedId === wh.id ? (
+                          <Check className="h-3 w-3 text-emerald-ok" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        <span>{copiedId === wh.id ? "Copied" : "Copy sig"}</span>
+                      </button>
+                    </div>
+                  ) : null}
                   {wh.error_message ? (
                     <div className="mt-0.5 text-[11px] text-burgundy">{wh.error_message}</div>
                   ) : null}

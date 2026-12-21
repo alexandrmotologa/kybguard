@@ -95,6 +95,12 @@ class RegistryParseResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class UboPreviewRequest(BaseModel):
+    applicant_name: str = Field(..., min_length=2, max_length=200)
+    edges: list[OwnershipEdgeInput] = Field(default_factory=list, max_length=MAX_GRAPH_EDGES)
+    directors: list[str] = Field(default_factory=list, max_length=MAX_DIRECTORS)
+
+
 class OwnershipPathContribution(BaseModel):
     path: list[str]
     edge_percentages: list[str]

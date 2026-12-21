@@ -880,6 +880,33 @@ class KybStorage:
             resp.raise_for_status()
             return [AuditEventRecord.model_validate(r) for r in resp.json()]
 
+    def count_audit_events(self, workspace_id: str) -> int:
+        if self.backend == "sqlite":
+            assert self._conn is not None
+            with self._sqlite_lock:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM kybguard_audit_log WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+        try:
+            with httpx.Client(timeout=6.0) as client:
+                resp = client.get(
+                    self._sb_url("kybguard_audit_log"),
+                    headers=self._sb_headers(prefer="count=exact"),
+                    params={"select": "id", "workspace_id": f"eq.{workspace_id}", "limit": "1"},
+                )
+                resp.raise_for_status()
+                content_range = resp.headers.get("content-range", "")
+                if "/" in content_range:
+                    total_str = content_range.split("/")[-1]
+                    if total_str.isdigit():
+                        return int(total_str)
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase audit count fallback: %s", exc)
+        return len(self.list_audit_events(workspace_id, limit=300))
+
     def record_webhook_dispatch(
         self,
         workspace_id: str,

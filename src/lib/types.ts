@@ -152,6 +152,7 @@ export interface DossierRecord {
 export interface OverviewStats {
   workspace_id: string;
   storage_backend: string;
+  is_ephemeral?: boolean;
   total_dossiers: number;
   sanctions_alert_dossiers: number;
   watchlist_count: number;

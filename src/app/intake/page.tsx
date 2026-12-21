@@ -109,6 +109,8 @@ export default function IntakePage() {
 
   function updateEdge(idx: number, patch: Partial<OwnershipEdgeInput>) {
     setEdges((prev) => prev.map((edge, i) => (i === idx ? { ...edge, ...patch } : edge)));
+    setPreview(null);
+    setPreviewError(null);
   }
 
   function addEdge() {
@@ -121,10 +123,41 @@ export default function IntakePage() {
         ownership_pct: "25",
       },
     ]);
+    setPreview(null);
+    setPreviewError(null);
   }
 
   function removeEdge(idx: number) {
     setEdges((prev) => prev.filter((_, i) => i !== idx));
+    setPreview(null);
+    setPreviewError(null);
+  }
+
+  function loadCyclicDemo() {
+    setCompanyName("Circular Test Holding AG");
+    setEdges([
+      {
+        owner_name: "Alpha Holding AG",
+        owner_type: "legal_entity",
+        target_name: "Beta Holding AG",
+        ownership_pct: "50",
+      },
+      {
+        owner_name: "Beta Holding AG",
+        owner_type: "legal_entity",
+        target_name: "Alpha Holding AG",
+        ownership_pct: "50",
+      },
+      {
+        owner_name: "Alpha Holding AG",
+        owner_type: "legal_entity",
+        target_name: "Circular Test Holding AG",
+        ownership_pct: "100",
+      },
+    ]);
+    setPreview(null);
+    setPreviewError(null);
+    setSubmitError(null);
   }
 
   async function handlePreviewUbo() {
@@ -132,7 +165,11 @@ export default function IntakePage() {
     setPreviewError(null);
     try {
       const validEdges = edges.filter((e) => e.owner_name.trim() && e.target_name.trim());
-      const result = await previewUboGraph(companyName.trim(), validEdges);
+      const dirs = (regDirectors || declaredDirectors)
+        .split(/[,;\n]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const result = await previewUboGraph(companyName.trim(), validEdges, dirs);
       setPreview(result);
     } catch (err) {
       setPreview(null);
@@ -291,7 +328,12 @@ export default function IntakePage() {
           </section>
 
           <section className="space-y-3 rounded border border-rule bg-sheet p-4 sm:p-5">
-            <h2 className="font-serif text-lg font-semibold text-navy">Registry record</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-serif text-lg font-semibold text-navy">Registry record</h2>
+              <span className="nowrap-control rounded border border-rule bg-paper px-2 py-0.5 font-mono text-[11px] uppercase text-slate-ink">
+                {regFormat}
+              </span>
+            </div>
             <div>
               <label htmlFor="reg-name" className="block text-xs font-medium text-navy">Registry legal name</label>
               <input id="reg-name" required value={regCompanyName} onChange={(e) => setRegCompanyName(e.target.value)} className="mt-1 w-full rounded border border-rule-strong bg-paper px-3 py-2 text-sm text-navy" />
@@ -321,6 +363,13 @@ export default function IntakePage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-lg font-semibold text-navy">Ownership edges</h2>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={loadCyclicDemo}
+                className="nowrap-control inline-flex items-center gap-1 rounded border border-burgundy/40 bg-sheet px-3 py-1.5 text-xs font-medium text-burgundy hover:bg-burgundy-tint"
+              >
+                <span>Test cycle (422)</span>
+              </button>
               <button
                 type="button"
                 onClick={addEdge}

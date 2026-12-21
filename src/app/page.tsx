@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Download, Loader2, Printer, RefreshCw, Search } from "lucide-react";
 import { CompliancePassport } from "@/components/CompliancePassport";
@@ -40,29 +40,14 @@ export default function ComplianceDeskPage() {
   const [seeding, setSeeding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadData = useCallback(async (preferredId?: string | null) => {
-    try {
-      const [ov, list] = await Promise.all([
-        fetchOverview(DEFAULT_WORKSPACE),
-        fetchDossiers(DEFAULT_WORKSPACE, {
-          status: statusFilter || undefined,
-          q: searchQuery || undefined,
-        }),
-      ]);
-      setOverview(ov);
-      setDossiers(list);
-      setError(null);
-      setSelectedId((current) => {
-        const target = preferredId ?? current;
-        if (target && list.some((d) => d.dossier_id === target)) return target;
-        return list[0]?.dossier_id ?? null;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load compliance dossiers.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, searchQuery]);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  function selectDossier(id: string) {
+    setSelectedId(id);
+    const url = new URL(window.location.href);
+    url.searchParams.set("dossier", id);
+    window.history.replaceState(null, "", url.toString());
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -96,7 +81,7 @@ export default function ComplianceDeskPage() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, searchQuery]);
+  }, [statusFilter, searchQuery, refreshTick]);
 
   const selected = dossiers.find((d) => d.dossier_id === selectedId) ?? null;
 
@@ -120,7 +105,7 @@ export default function ComplianceDeskPage() {
     setError(null);
     try {
       await seedWorkspace(DEFAULT_WORKSPACE);
-      await loadData();
+      setRefreshTick((t) => t + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load evaluation dossiers.");
     } finally {
@@ -203,9 +188,18 @@ export default function ComplianceDeskPage() {
           </div>
           <div className="sm:ml-auto">
             <dt className="text-xs text-slate-ink">Storage</dt>
-            <dd className="font-mono text-xs font-medium uppercase text-slate-ink">{overview.storage_backend}</dd>
+            <dd className="font-mono text-xs font-medium uppercase text-slate-ink">
+              {overview.storage_backend}
+              {overview.is_ephemeral ? " (ephemeral)" : ""}
+            </dd>
           </div>
         </dl>
+      ) : null}
+
+      {overview?.is_ephemeral ? (
+        <div role="status" className="no-print rounded border border-amber-warn/35 bg-amber-tint px-3 py-2 text-xs text-navy">
+          Running on ephemeral serverless SQLite storage. Changes may reset on cold starts until Postgres credentials are configured.
+        </div>
       ) : null}
 
       {error ? (
@@ -289,7 +283,7 @@ export default function ComplianceDeskPage() {
                   <li key={dossier.dossier_id}>
                     <button
                       type="button"
-                      onClick={() => setSelectedId(dossier.dossier_id)}
+                      onClick={() => selectDossier(dossier.dossier_id)}
                       aria-current={isSelected ? "true" : undefined}
                       className={`w-full rounded border p-3 text-left transition-colors ${
                         isSelected

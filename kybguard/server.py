@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
+import os
 import re
 import uuid
 from typing import Any
@@ -22,10 +24,10 @@ from kybguard.models import (
     DecisionRequest,
     DossierCreateRequest,
     DossierRecord,
-    OwnershipEdgeInput,
     RegistryParseRequest,
     RegistryParseResponse,
     SubjectScreeningResult,
+    UboPreviewRequest,
     UboSummary,
     WatchlistCreateRequest,
     WatchlistEntry,
@@ -114,7 +116,7 @@ def _run_dossier_pipeline(
 
     screening_results: list[SubjectScreeningResult] = []
     for subj_name, subj_role in subjects:
-        candidates = storage.query_watchlist_candidates(req.workspace_id, subj_name, limit=12)
+        candidates = storage.query_watchlist_candidates(req.workspace_id, subj_name, limit=50)
         screening_results.append(screen_name_against_entries(subj_name, subj_role, candidates, limit=5))
 
     risk_score, risk_tier, initial_status = compute_risk_assessment(
@@ -229,8 +231,18 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         return response
 
+    def _extract_client_ip(request: Request) -> str:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            try:
+                return str(ipaddress.ip_address(first))
+            except ValueError:
+                pass
+        return request.client.host if request.client else "unknown"
+
     def enforce_rate_limit(request: Request, scope: str) -> None:
-        client_host = request.client.host if request.client else "unknown"
+        client_host = _extract_client_ip(request)
         bucket = f"{scope}:{client_host}"
         allowed, _, retry_after = storage.consume_rate_limit(bucket, cfg.rate_limit_per_min, 60)
         if not allowed:
@@ -240,6 +252,8 @@ def create_app(
                 headers={"Retry-After": str(retry_after)},
             )
 
+    is_ephemeral_storage = storage.backend == "sqlite" and os.getenv("VERCEL") == "1"
+
     @app.get("/api/health")
     def health() -> dict[str, object]:
         return {
@@ -247,6 +261,7 @@ def create_app(
             "service": "kybguard",
             "version": __version__,
             "storage_backend": storage.backend,
+            "is_ephemeral": is_ephemeral_storage,
             "default_workspace": cfg.default_workspace,
             "llm_configured": bool(cfg.gemini_api_key or cfg.openai_api_key),
             "webhook_secret_configured": bool(cfg.webhook_secret),
@@ -259,7 +274,7 @@ def create_app(
         ws = _validate_workspace_id(workspace_id, cfg.default_workspace)
         dossiers = storage.list_dossiers(ws)
         watchlist = storage.list_watchlist(ws)
-        audits = storage.list_audit_events(ws, limit=50)
+        audit_count = storage.count_audit_events(ws)
         by_status = {
             "cleared": 0,
             "hitl_review": 0,
@@ -277,10 +292,11 @@ def create_app(
         return {
             "workspace_id": ws,
             "storage_backend": storage.backend,
+            "is_ephemeral": is_ephemeral_storage,
             "total_dossiers": len(dossiers),
             "sanctions_alert_dossiers": sanctions_alerts,
             "watchlist_count": len(watchlist),
-            "audit_event_count": len(audits),
+            "audit_event_count": audit_count,
             "by_status": by_status,
             "by_tier": by_tier,
         }
@@ -432,12 +448,13 @@ def create_app(
         return RegistryParseResponse(parsed=parsed, detected_format=detected, warnings=warnings)
 
     @app.post("/api/ubo/preview", response_model=UboSummary)
-    def preview_ubo(
-        applicant_name: str = Query(..., min_length=2, max_length=200),
-        edges: list[OwnershipEdgeInput] | None = None,
-    ) -> UboSummary:
+    def preview_ubo(payload: UboPreviewRequest) -> UboSummary:
         try:
-            return resolve_ubo_graph(applicant_name=applicant_name, edges=edges or [])
+            return resolve_ubo_graph(
+                applicant_name=payload.applicant_name,
+                edges=payload.edges,
+                directors=payload.directors,
+            )
         except OwnershipGraphError as exc:
             raise HTTPException(
                 status_code=422,
@@ -501,7 +518,7 @@ def create_app(
     @app.post("/api/watchlist/screen", response_model=SubjectScreeningResult)
     def screen_adhoc(request: Request, payload: WatchlistSearchRequest) -> SubjectScreeningResult:
         enforce_rate_limit(request, "watchlist_screen")
-        candidates = storage.query_watchlist_candidates(payload.workspace_id, payload.query, limit=25)
+        candidates = storage.query_watchlist_candidates(payload.workspace_id, payload.query, limit=50)
         result = screen_name_against_entries(payload.query, "ad_hoc_query", candidates, limit=payload.limit)
         storage.record_audit_event(
             workspace_id=payload.workspace_id,

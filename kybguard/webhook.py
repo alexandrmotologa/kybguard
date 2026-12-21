@@ -1,4 +1,4 @@
-"""Anti-SSRF webhook validation and HMAC-SHA256 signed n8n escalation dispatcher."""
+"""Anti-SSRF webhook validation (DNS-pinned) and HMAC-SHA256 signed n8n escalation dispatcher."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import socket
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -22,6 +22,16 @@ _METADATA_IPS = frozenset({"169.254.169.254", "100.100.100.200"})
 
 class UnsafeWebhookURLError(ValueError):
     """Raised when an outbound webhook target fails SSRF policy validation."""
+
+
+@dataclass(frozen=True)
+class ValidatedTarget:
+    original_url: str
+    pinned_url: str
+    hostname: str
+    resolved_ip: str
+    port: int
+    host_header: str
 
 
 @dataclass(frozen=True)
@@ -51,11 +61,13 @@ def _is_ip_blocked(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     return False
 
 
-def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False) -> str:
-    """Validate URL scheme, credentials, hostname, and resolved IP addresses against SSRF."""
-    parsed = urlparse(target_url.strip())
+def resolve_and_pin_webhook_url(target_url: str, *, allow_http_for_tests: bool = False) -> ValidatedTarget:
+    """Validate URL scheme, credentials, hostname, and DNS records; return a pinned target."""
+    cleaned = target_url.strip()
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
     allowed_schemes = ("https", "http") if allow_http_for_tests else ("https",)
-    if parsed.scheme.lower() not in allowed_schemes:
+    if scheme not in allowed_schemes:
         raise UnsafeWebhookURLError("Webhook target URL must use HTTPS.")
     if parsed.username or parsed.password:
         raise UnsafeWebhookURLError("Webhook target URL must not include embedded credentials.")
@@ -71,6 +83,10 @@ def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False)
     }:
         raise UnsafeWebhookURLError("Webhook target host is blocked by SSRF policy.")
 
+    default_port = 443 if scheme == "https" else 80
+    port = parsed.port or default_port
+    host_header = hostname if port == default_port else f"{hostname}:{port}"
+
     try:
         direct_ip = ipaddress.ip_address(hostname)
     except ValueError:
@@ -79,10 +95,16 @@ def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False)
     if direct_ip is not None:
         if not allow_http_for_tests and _is_ip_blocked(direct_ip):
             raise UnsafeWebhookURLError(f"Webhook IP address '{direct_ip}' is blocked by SSRF policy.")
-        return target_url.strip()
+        return ValidatedTarget(
+            original_url=cleaned,
+            pinned_url=cleaned,
+            hostname=hostname,
+            resolved_ip=str(direct_ip),
+            port=port,
+            host_header=host_header,
+        )
 
     try:
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
         infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise UnsafeWebhookURLError(f"Could not resolve webhook hostname '{hostname}'.") from exc
@@ -90,6 +112,7 @@ def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False)
     if not infos:
         raise UnsafeWebhookURLError(f"No IP records resolved for webhook hostname '{hostname}'.")
 
+    validated_ips: list[str] = []
     for _, _, _, _, sockaddr in infos:
         resolved_str = sockaddr[0]
         try:
@@ -98,8 +121,29 @@ def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False)
             continue
         if not allow_http_for_tests and _is_ip_blocked(ip_obj):
             raise UnsafeWebhookURLError(f"Webhook host '{hostname}' resolved to blocked address '{ip_obj}'.")
+        validated_ips.append(str(ip_obj))
 
-    return target_url.strip()
+    if not validated_ips:
+        raise UnsafeWebhookURLError(f"No valid IP records resolved for webhook hostname '{hostname}'.")
+
+    chosen_ip = validated_ips[0]
+    ip_host = f"[{chosen_ip}]" if ":" in chosen_ip else chosen_ip
+    pinned_netloc = ip_host if port == default_port else f"{ip_host}:{port}"
+    pinned_url = urlunparse(parsed._replace(netloc=pinned_netloc))
+
+    return ValidatedTarget(
+        original_url=cleaned,
+        pinned_url=pinned_url,
+        hostname=hostname,
+        resolved_ip=chosen_ip,
+        port=port,
+        host_header=host_header,
+    )
+
+
+def validate_webhook_url(target_url: str, *, allow_http_for_tests: bool = False) -> str:
+    """Backward-compatible wrapper returning the validated URL string."""
+    return resolve_and_pin_webhook_url(target_url, allow_http_for_tests=allow_http_for_tests).original_url
 
 
 def compute_hmac_signature(secret: str, timestamp: str, raw_body: bytes) -> str:
@@ -117,13 +161,21 @@ def dispatch_signed_webhook(
     *,
     transport: httpx.BaseTransport | None = None,
 ) -> WebhookResult:
-    """Validate URL against SSRF, sign payload with HMAC-SHA256, and send without redirects."""
+    """Validate URL against SSRF, pin resolved IP against DNS rebinding, sign HMAC-SHA256, and send."""
     try:
-        clean_url = validate_webhook_url(target_url, allow_http_for_tests=settings.allow_http_webhook)
+        target = resolve_and_pin_webhook_url(target_url, allow_http_for_tests=settings.allow_http_webhook)
     except UnsafeWebhookURLError as exc:
         return WebhookResult(status="blocked", signature="", http_status=None, error_message=str(exc))
 
-    secret = settings.webhook_secret or "kybguard-ephemeral-signing-key"
+    secret = settings.webhook_secret
+    if not secret:
+        return WebhookResult(
+            status="blocked",
+            signature="",
+            http_status=None,
+            error_message="KYBGUARD_WEBHOOK_SECRET is not configured on the server.",
+        )
+
     timestamp = str(int(time.time()))
     raw_body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     signature = compute_hmac_signature(secret, timestamp, raw_body)
@@ -131,14 +183,28 @@ def dispatch_signed_webhook(
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "kybguard-webhook/1.0",
+        "Host": target.host_header,
         "X-KYBGuard-Event": event_type,
         "X-KYBGuard-Timestamp": timestamp,
         "X-KYBGuard-Signature": signature,
     }
 
+    # For real HTTPS traffic (no mock transport), pin the connection to the validated IP while
+    # preserving original hostname via Host header and TLS SNI to defeat DNS rebinding (TOCTOU).
+    use_pinned = transport is None and target.pinned_url != target.original_url
+    request_url = target.pinned_url if use_pinned else target.original_url
+    extensions = (
+        {"sni_hostname": target.hostname} if use_pinned and request_url.startswith("https://") else None
+    )
+
     try:
         with httpx.Client(timeout=6.0, follow_redirects=False, transport=transport) as client:
-            response = client.post(clean_url, content=raw_body, headers=headers)
+            response = client.post(
+                request_url,
+                content=raw_body,
+                headers=headers,
+                extensions=extensions,
+            )
         if 200 <= response.status_code < 300:
             return WebhookResult(
                 status="delivered",

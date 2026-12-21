@@ -1,4 +1,4 @@
-"""Commercial registry extract parser, IBAN mod-97 validator, and discrepancy detection engine."""
+"""Commercial registry extract parser, IBAN mod-97 + length validator, and discrepancy engine."""
 
 from __future__ import annotations
 
@@ -28,9 +28,47 @@ from kybguard.normalizer import (
 
 _IBAN_RE = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
 
+# ISO 13616 standard IBAN lengths for European and major settlement jurisdictions.
+_IBAN_LENGTHS: dict[str, int] = {
+    "AT": 20,
+    "BE": 16,
+    "BG": 22,
+    "CH": 21,
+    "CY": 28,
+    "CZ": 24,
+    "DE": 22,
+    "DK": 18,
+    "EE": 20,
+    "ES": 24,
+    "FI": 18,
+    "FR": 27,
+    "GB": 22,
+    "GR": 27,
+    "HR": 21,
+    "HU": 28,
+    "IE": 22,
+    "IS": 26,
+    "IT": 27,
+    "LI": 21,
+    "LT": 20,
+    "LU": 20,
+    "LV": 21,
+    "MD": 24,
+    "MT": 31,
+    "NL": 18,
+    "NO": 15,
+    "PL": 28,
+    "PT": 25,
+    "RO": 24,
+    "SE": 24,
+    "SI": 19,
+    "SK": 24,
+    "UA": 29,
+}
+
 
 def validate_iban(raw_iban: str) -> tuple[bool, str, str]:
-    """Validate IBAN format and ISO 7064 mod-97 checksum.
+    """Validate IBAN format, country-specific length, and ISO 7064 mod-97 checksum.
 
     Returns (is_valid, normalized_iban, iso2_country).
     Empty string is treated as omitted (valid=True, "", "").
@@ -40,6 +78,10 @@ def validate_iban(raw_iban: str) -> tuple[bool, str, str]:
         return True, "", ""
     country = cleaned[:2] if len(cleaned) >= 2 and cleaned[:2].isalpha() else ""
     if not _IBAN_RE.match(cleaned):
+        return False, cleaned, country
+
+    expected_len = _IBAN_LENGTHS.get(country)
+    if expected_len is not None and len(cleaned) != expected_len:
         return False, cleaned, country
 
     rearranged = cleaned[4:] + cleaned[:4]
@@ -54,13 +96,51 @@ def validate_iban(raw_iban: str) -> tuple[bool, str, str]:
     return remainder == 1, cleaned, country
 
 
+def _resolve_jurisdiction(raw_value: object, warnings: list[str]) -> str:
+    candidate = str(raw_value or "").strip().upper()[:2]
+    if len(candidate) == 2 and candidate.isalpha():
+        return candidate
+    warnings.append(
+        "Jurisdiction ISO-2 code was missing or invalid in the extract; defaulted to XX (verify manually)."
+    )
+    return "XX"
+
+
+def _names_match(
+    norm_a_core: str, norm_a_tokens: tuple[str, ...], norm_b_core: str, norm_b_tokens: tuple[str, ...]
+) -> bool:
+    if jaro_winkler_similarity(norm_a_core, norm_b_core) >= 0.88:
+        return True
+    sorted_a = " ".join(sorted(norm_a_tokens))
+    sorted_b = " ".join(sorted(norm_b_tokens))
+    if sorted_a and sorted_b and jaro_winkler_similarity(sorted_a, sorted_b) >= 0.90:
+        return True
+    return False
+
+
 def parse_registry_extract(
     content: str, filename: str = "extract.txt"
 ) -> tuple[RegistryPayload, str, list[str]]:
     """Parse a commercial registry extract supplied as JSON, CSV, Markdown, or plain text."""
     text = content.strip()
+    lines = text.splitlines()
     lower_name = filename.lower()
     warnings: list[str] = []
+
+    if not lines:
+        warnings.append("Extract content was empty; placeholder values populated.")
+        return (
+            RegistryPayload(
+                company_name="Unparsed Entity",
+                registration_id="PENDING",
+                jurisdiction="XX",
+                address="",
+                directors=[],
+                source_format="text",
+            ),
+            "text",
+            warnings,
+        )
 
     # 1. JSON extract
     if lower_name.endswith(".json") or text.startswith("{"):
@@ -72,13 +152,19 @@ def parse_registry_extract(
                     directors = [p.strip() for p in re.split(r"[,;|\n]+", directors_raw) if p.strip()]
                 else:
                     directors = [str(item).strip() for item in directors_raw if str(item).strip()]
-                jurisdiction = (
-                    str(data.get("jurisdiction") or data.get("country") or "DE").strip().upper()[:2]
+                company = str(data.get("company_name") or data.get("legal_name") or "").strip()
+                reg_id = str(data.get("registration_id") or data.get("vat_id") or "").strip()
+                if not company:
+                    warnings.append("Company name missing in JSON extract; defaulted to Unknown Entity.")
+                if not reg_id:
+                    warnings.append("Registration ID missing in JSON extract; defaulted to PENDING.")
+                jurisdiction = _resolve_jurisdiction(
+                    data.get("jurisdiction") or data.get("country"), warnings
                 )
                 payload = RegistryPayload(
-                    company_name=str(data.get("company_name") or data.get("legal_name") or "Unknown Entity"),
-                    registration_id=str(data.get("registration_id") or data.get("vat_id") or "PENDING"),
-                    jurisdiction=jurisdiction if jurisdiction.isalpha() and len(jurisdiction) == 2 else "DE",
+                    company_name=company or "Unknown Entity",
+                    registration_id=reg_id or "PENDING",
+                    jurisdiction=jurisdiction,
                     address=str(data.get("address") or data.get("registered_address") or ""),
                     directors=directors,
                     source_format="json",
@@ -88,7 +174,7 @@ def parse_registry_extract(
             warnings.append(f"JSON parsing failed ({exc.msg}); attempted key-value fallback.")
 
     # 2. CSV extract (header row + first record)
-    if lower_name.endswith(".csv") or ("," in text.splitlines()[0] and len(text.splitlines()) >= 2):
+    if lower_name.endswith(".csv") or ("," in lines[0] and len(lines) >= 2):
         try:
             reader = csv.DictReader(io.StringIO(text))
             row = next(reader, None)
@@ -98,13 +184,19 @@ def parse_registry_extract(
                 norm_row = {k.lower().strip(): (v or "").strip() for k, v in row.items() if k}
                 dir_raw = norm_row.get("directors") or norm_row.get("officers") or ""
                 directors = [p.strip() for p in re.split(r"[;|]+", dir_raw) if p.strip()]
-                jurisdiction = (norm_row.get("jurisdiction") or norm_row.get("country") or "DE").upper()[:2]
+                company = norm_row.get("company_name") or norm_row.get("legal_name") or ""
+                reg_id = norm_row.get("registration_id") or norm_row.get("vat_id") or ""
+                if not company:
+                    warnings.append("Company name missing in CSV extract; defaulted to Unknown Entity.")
+                if not reg_id:
+                    warnings.append("Registration ID missing in CSV extract; defaulted to PENDING.")
+                jurisdiction = _resolve_jurisdiction(
+                    norm_row.get("jurisdiction") or norm_row.get("country"), warnings
+                )
                 payload = RegistryPayload(
-                    company_name=norm_row.get("company_name")
-                    or norm_row.get("legal_name")
-                    or "Unknown Entity",
-                    registration_id=norm_row.get("registration_id") or norm_row.get("vat_id") or "PENDING",
-                    jurisdiction=jurisdiction if jurisdiction.isalpha() and len(jurisdiction) == 2 else "DE",
+                    company_name=company or "Unknown Entity",
+                    registration_id=reg_id or "PENDING",
+                    jurisdiction=jurisdiction,
                     address=norm_row.get("address") or norm_row.get("registered_address") or "",
                     directors=directors,
                     source_format="csv",
@@ -119,7 +211,7 @@ def parse_registry_extract(
     in_directors_section = False
     kv_re = re.compile(r"^[\-\*\s]*\*{0,2}([A-Za-z0-9 _/\-]+?)\*{0,2}\s*:\s*(.+)$")
 
-    for raw_line in text.splitlines():
+    for raw_line in lines:
         line = raw_line.strip()
         if not line:
             in_directors_section = False
@@ -153,10 +245,7 @@ def parse_registry_extract(
         warnings.append("Company name not found in extract; defaulted to placeholder.")
     if not reg_id:
         warnings.append("Registration ID not found in extract; defaulted to PENDING.")
-    jurisdiction = extracted.get("jurisdiction", "DE")
-    if len(jurisdiction) != 2 or not jurisdiction.isalpha():
-        warnings.append("Jurisdiction ISO-2 code missing or invalid; defaulted to DE.")
-        jurisdiction = "DE"
+    jurisdiction = _resolve_jurisdiction(extracted.get("jurisdiction"), warnings)
 
     return (
         RegistryPayload(
@@ -233,13 +322,13 @@ def detect_discrepancies(
             )
         )
 
-    # 4. Director and signatory comparison (diacritic-safe)
+    # 4. Director and signatory comparison (diacritic-safe and token-order insensitive)
     reg_dir_norms = [normalize_entity_name(d) for d in registry.directors]
     dec_dir_norms = [normalize_entity_name(d) for d in declared.directors]
 
     for dec_raw, dec_norm in zip(declared.directors, dec_dir_norms, strict=True):
         matched = any(
-            jaro_winkler_similarity(dec_norm.normalized_core, r.normalized_core) >= 0.88
+            _names_match(dec_norm.normalized_core, dec_norm.tokens, r.normalized_core, r.tokens)
             for r in reg_dir_norms
         )
         if not matched:
@@ -257,7 +346,7 @@ def detect_discrepancies(
 
     for reg_raw, reg_norm in zip(registry.directors, reg_dir_norms, strict=True):
         matched = any(
-            jaro_winkler_similarity(reg_norm.normalized_core, d.normalized_core) >= 0.88
+            _names_match(reg_norm.normalized_core, reg_norm.tokens, d.normalized_core, d.tokens)
             for d in dec_dir_norms
         )
         if not matched:
@@ -273,22 +362,22 @@ def detect_discrepancies(
                 )
             )
 
-    # 5. IBAN mod-97 checksum & cross-border country prefix check
+    # 5. IBAN format/length/mod-97 checksum & cross-border country prefix check
     iban_valid, iban_norm, iban_country = validate_iban(declared.iban)
     if iban_norm and not iban_valid:
         findings.append(
             DiscrepancyFinding(
                 code="invalid_iban_checksum",
                 severity="HIGH",
-                title="Invalid IBAN checksum",
+                title="Invalid IBAN checksum or length",
                 field="iban",
                 declared_value=iban_norm,
-                registry_value="ISO 7064 mod-97 = 1 expected",
-                detail="The settlement IBAN failed format or ISO 7064 mod-97 checksum verification.",
+                registry_value="ISO 13616 length & mod-97 = 1 expected",
+                detail="The settlement IBAN failed country length, format, or ISO 7064 mod-97 checksum verification.",
             )
         )
 
-    if iban_country and iban_country != registry.jurisdiction:
+    if iban_country and registry.jurisdiction != "XX" and iban_country != registry.jurisdiction:
         has_rationale = len(declared.cross_border_iban_rationale.strip()) >= 10
         if not has_rationale:
             findings.append(
