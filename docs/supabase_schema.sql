@@ -221,3 +221,10 @@ as $$
     order by w.embedding <=> p_query_embedding asc
     limit greatest(1, least(p_limit, 50));
 $$;
+
+-- Restrict SECURITY DEFINER RPC execution to service_role only.
+revoke execute on function public.kybguard_consume_rate_limit(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.kybguard_consume_rate_limit(text, integer, integer) to service_role;
+
+revoke execute on function public.kybguard_match_watchlist(text, extensions.vector, text, integer) from public, anon, authenticated;
+grant execute on function public.kybguard_match_watchlist(text, extensions.vector, text, integer) to service_role;
