@@ -174,7 +174,7 @@ begin
 end;
 $$;
 
--- Hybrid pgvector cosine similarity RPC scoped to global synthetic + workspace entries
+-- Hybrid pgvector cosine + tsvector/substring RPC scoped to global synthetic + workspace entries
 create or replace function public.kybguard_match_watchlist(
     p_workspace_id text,
     p_query_embedding extensions.vector(384),
@@ -200,26 +200,65 @@ stable
 security definer
 set search_path = public, extensions
 as $$
-    select
-        w.id,
-        w.workspace_id,
-        w.list_source,
-        w.entity_name,
-        w.normalized_name,
-        w.normalized_core,
-        w.entity_type,
-        w.country,
-        w.program,
-        w.is_synthetic,
-        greatest(0.0, 1.0 - (w.embedding <=> p_query_embedding))::double precision as cosine_similarity,
-        case
-            when coalesce(trim(p_query_text), '') = '' then 0.0::double precision
-            else ts_rank(w.tsv, plainto_tsquery('simple', p_query_text))::double precision
-        end as lexical_rank
-    from public.kybguard_watchlist w
-    where w.workspace_id in ('__global__', p_workspace_id)
-    order by w.embedding <=> p_query_embedding asc
-    limit greatest(1, least(p_limit, 50));
+    with params as (
+        select
+            greatest(1, least(p_limit, 50)) as lim,
+            lower(trim(coalesce(p_query_text, ''))) as qtext
+    ),
+    vec_hits as (
+        select w.id
+        from public.kybguard_watchlist w, params p
+        where w.workspace_id in ('__global__', p_workspace_id)
+        order by w.embedding <=> p_query_embedding asc
+        limit (select lim from params)
+    ),
+    lex_hits as (
+        select w.id
+        from public.kybguard_watchlist w, params p
+        where w.workspace_id in ('__global__', p_workspace_id)
+          and p.qtext <> ''
+          and (
+              w.tsv @@ plainto_tsquery('simple', p.qtext)
+              or w.normalized_core like '%' || p.qtext || '%'
+          )
+        order by ts_rank(w.tsv, plainto_tsquery('simple', p.qtext)) desc
+        limit (select lim from params)
+    ),
+    candidate_ids as (
+        select id from vec_hits
+        union
+        select id from lex_hits
+    ),
+    scored as (
+        select
+            w.id,
+            w.workspace_id,
+            w.list_source,
+            w.entity_name,
+            w.normalized_name,
+            w.normalized_core,
+            w.entity_type,
+            w.country,
+            w.program,
+            w.is_synthetic,
+            greatest(0.0, 1.0 - (w.embedding <=> p_query_embedding))::double precision as cosine_similarity,
+            case
+                when p.qtext = '' then 0.0::double precision
+                else (
+                    ts_rank(w.tsv, plainto_tsquery('simple', p.qtext))::double precision
+                    + case when w.normalized_core like '%' || p.qtext || '%' then 1.0::double precision else 0.0::double precision end
+                )
+            end as lexical_rank
+        from public.kybguard_watchlist w
+        join candidate_ids c on c.id = w.id
+        cross join params p
+    )
+    select *
+    from scored
+    order by
+        greatest(cosine_similarity, case when lexical_rank > 0.0 then 0.8 else 0.0 end) desc,
+        cosine_similarity desc
+    limit (select lim from params);
 $$;
 
 -- Restrict SECURITY DEFINER RPC execution to service_role only.

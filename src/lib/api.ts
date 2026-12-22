@@ -91,6 +91,16 @@ export function createDossier(body: {
   });
 }
 
+export function rescreenDossier(
+  dossierId: string,
+  workspaceId = DEFAULT_WORKSPACE,
+): Promise<DossierRecord> {
+  return requestJson<DossierRecord>(
+    `/api/dossiers/${encodeURIComponent(dossierId)}/rescreen?workspace_id=${encodeURIComponent(workspaceId)}`,
+    { method: "POST" },
+  );
+}
+
 export function submitDecision(
   dossierId: string,
   body: {
@@ -211,13 +221,30 @@ export function screenWatchlistAdHoc(
   });
 }
 
+export async function fetchAuditEventsWithTotal(
+  workspaceId = DEFAULT_WORKSPACE,
+  dossierId?: string,
+): Promise<{ events: AuditEventRecord[]; totalCount: number | null }> {
+  const search = new URLSearchParams({ workspace_id: workspaceId, limit: "120" });
+  if (dossierId) search.set("dossier_id", dossierId);
+  const response = await fetch(`/api/audit?${search.toString()}`, {
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, `Request failed (${response.status})`);
+  }
+  const headerTotal = response.headers.get("x-total-count");
+  const totalCount = headerTotal && /^\d+$/.test(headerTotal) ? Number(headerTotal) : null;
+  const events = (await response.json()) as AuditEventRecord[];
+  return { events, totalCount };
+}
+
 export function fetchAuditEvents(
   workspaceId = DEFAULT_WORKSPACE,
   dossierId?: string,
 ): Promise<AuditEventRecord[]> {
-  const search = new URLSearchParams({ workspace_id: workspaceId, limit: "120" });
-  if (dossierId) search.set("dossier_id", dossierId);
-  return requestJson<AuditEventRecord[]>(`/api/audit?${search.toString()}`);
+  return fetchAuditEventsWithTotal(workspaceId, dossierId).then((res) => res.events);
 }
 
 export function seedWorkspace(workspaceId = DEFAULT_WORKSPACE): Promise<{ created_dossiers: number }> {

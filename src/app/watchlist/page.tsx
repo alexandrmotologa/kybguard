@@ -7,7 +7,7 @@ import {
   DEFAULT_WORKSPACE,
   createWatchlistEntry,
   deleteWatchlistEntry,
-  fetchAuditEvents,
+  fetchAuditEventsWithTotal,
   fetchWatchlist,
   screenWatchlistAdHoc,
 } from "@/lib/api";
@@ -19,9 +19,19 @@ import type {
   WatchlistEntry,
 } from "@/lib/types";
 
+function sortWatchlistEntries(items: WatchlistEntry[]): WatchlistEntry[] {
+  return [...items].sort((a, b) => {
+    if (a.is_synthetic !== b.is_synthetic) return a.is_synthetic ? 1 : -1;
+    return a.entity_name.localeCompare(b.entity_name);
+  });
+}
+
 export default function WatchlistPage() {
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
+  const [watchlistFilter, setWatchlistFilter] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
+  const [auditTotalCount, setAuditTotalCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,12 +49,13 @@ export default function WatchlistPage() {
     let cancelled = false;
     Promise.all([
       fetchWatchlist(DEFAULT_WORKSPACE),
-      fetchAuditEvents(DEFAULT_WORKSPACE),
+      fetchAuditEventsWithTotal(DEFAULT_WORKSPACE),
     ])
       .then(([wl, audit]) => {
         if (cancelled) return;
         setWatchlist(wl);
-        setAuditEvents(audit);
+        setAuditEvents(audit.events);
+        setAuditTotalCount(audit.totalCount);
         setError(null);
       })
       .catch((err) => {
@@ -59,20 +70,35 @@ export default function WatchlistPage() {
     };
   }, []);
 
-  async function handleScreen(event: React.FormEvent) {
-    event.preventDefault();
-    if (query.trim().length < 2) return;
+  function refreshAudit() {
+    void fetchAuditEventsWithTotal(DEFAULT_WORKSPACE)
+      .then((audit) => {
+        setAuditEvents(audit.events);
+        setAuditTotalCount(audit.totalCount);
+      })
+      .catch(() => undefined);
+  }
+
+  async function runScreenQuery(rawQuery: string) {
+    const cleaned = rawQuery.trim();
+    if (cleaned.length < 2) return;
+    setQuery(cleaned);
     setScreening(true);
     setError(null);
     try {
-      const res = await screenWatchlistAdHoc(query.trim(), DEFAULT_WORKSPACE, 8);
+      const res = await screenWatchlistAdHoc(cleaned, DEFAULT_WORKSPACE, 8);
       setScreenResult(res);
-      void fetchAuditEvents(DEFAULT_WORKSPACE).then(setAuditEvents).catch(() => undefined);
+      refreshAudit();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Screening query failed.");
     } finally {
       setScreening(false);
     }
+  }
+
+  async function handleScreen(event: React.FormEvent) {
+    event.preventDefault();
+    await runScreenQuery(query);
   }
 
   async function handleAddEntry(event: React.FormEvent) {
@@ -88,9 +114,9 @@ export default function WatchlistPage() {
         country: newCountry.trim().toUpperCase(),
         program: newProgram.trim() || "Internal Enhanced Watch",
       });
-      setWatchlist((prev) => [created, ...prev]);
+      setWatchlist((prev) => sortWatchlistEntries([...prev, created]));
       setNewName("");
-      void fetchAuditEvents(DEFAULT_WORKSPACE).then(setAuditEvents).catch(() => undefined);
+      refreshAudit();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add watchlist entry.");
     } finally {
@@ -103,11 +129,24 @@ export default function WatchlistPage() {
     try {
       await deleteWatchlistEntry(entryId, DEFAULT_WORKSPACE);
       setWatchlist((prev) => prev.filter((item) => item.id !== entryId));
-      void fetchAuditEvents(DEFAULT_WORKSPACE).then(setAuditEvents).catch(() => undefined);
+      setPendingDeleteId(null);
+      refreshAudit();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete entry.");
     }
   }
+
+  const filteredWatchlist = watchlistFilter.trim()
+    ? watchlist.filter((item) => {
+        const needle = watchlistFilter.trim().toLowerCase();
+        return (
+          item.entity_name.toLowerCase().includes(needle) ||
+          item.normalized_core.toLowerCase().includes(needle) ||
+          item.program.toLowerCase().includes(needle) ||
+          item.country.toLowerCase().includes(needle)
+        );
+      })
+    : watchlist;
 
   return (
     <div className="space-y-6">
@@ -230,7 +269,23 @@ export default function WatchlistPage() {
         <section className="space-y-4 rounded border border-rule bg-parchment p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-lg font-semibold text-navy">Watchlist entries</h2>
-            <span className="font-mono text-xs text-slate-ink tabular-nums">{watchlist.length} total</span>
+            <span className="font-mono text-xs text-slate-ink tabular-nums">
+              {filteredWatchlist.length === watchlist.length
+                ? `${watchlist.length} total`
+                : `${filteredWatchlist.length} of ${watchlist.length}`}
+            </span>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-ink" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Filter watchlist entries"
+              value={watchlistFilter}
+              onChange={(e) => setWatchlistFilter(e.target.value)}
+              placeholder="Filter watchlist by name, program, or country"
+              className="w-full rounded border border-rule-strong bg-sheet py-1.5 pl-8 pr-3 text-xs text-navy"
+            />
           </div>
 
           <form onSubmit={handleAddEntry} className="grid grid-cols-1 gap-2 rounded border border-rule bg-sheet p-3 sm:grid-cols-[minmax(0,1fr)_110px_70px_auto]">
@@ -296,7 +351,7 @@ export default function WatchlistPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-rule">
-                  {watchlist.map((item) => (
+                  {filteredWatchlist.map((item) => (
                     <tr key={item.id}>
                       <td className="px-3 py-2">
                         <div className="font-medium text-navy">{item.entity_name}</div>
@@ -312,21 +367,56 @@ export default function WatchlistPage() {
                         </span>
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {item.is_synthetic ? (
-                          <span className="text-[11px] text-slate-ink">Protected</span>
-                        ) : (
+                        <div className="inline-flex items-center justify-end gap-1">
                           <button
                             type="button"
-                            onClick={() => handleDelete(item.id)}
-                            aria-label={`Delete ${item.entity_name}`}
-                            className="inline-flex items-center rounded border border-rule p-1 text-slate-ink hover:border-burgundy hover:text-burgundy"
+                            onClick={() => void runScreenQuery(item.entity_name)}
+                            aria-label={`Test ${item.entity_name} in screener`}
+                            title="Test in screener"
+                            className="nowrap-control inline-flex items-center rounded border border-rule p-1 text-slate-ink hover:border-navy hover:text-navy"
                           >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Search className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
-                        )}
+                          {item.is_synthetic ? (
+                            <span className="nowrap-control px-1 text-[11px] text-slate-ink">Protected</span>
+                          ) : pendingDeleteId === item.id ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(item.id)}
+                                className="nowrap-control rounded border border-burgundy bg-burgundy px-2 py-0.5 text-[11px] font-medium text-paper"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteId(null)}
+                                className="nowrap-control rounded border border-rule bg-paper px-2 py-0.5 text-[11px] text-slate-ink hover:text-navy"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteId(item.id)}
+                              aria-label={`Delete ${item.entity_name}`}
+                              className="nowrap-control inline-flex items-center rounded border border-rule p-1 text-slate-ink hover:border-burgundy hover:text-burgundy"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
+                  {filteredWatchlist.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-4 text-center text-xs text-slate-ink">
+                        No watchlist entries match this filter.
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>
@@ -336,7 +426,11 @@ export default function WatchlistPage() {
         <section className="space-y-4 rounded border border-rule bg-parchment p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-lg font-semibold text-navy">Compliance audit ledger</h2>
-            <span className="font-mono text-xs text-slate-ink tabular-nums">{auditEvents.length} events</span>
+            <span className="font-mono text-xs text-slate-ink tabular-nums">
+              {auditTotalCount !== null && auditTotalCount > auditEvents.length
+                ? `Showing ${auditEvents.length} of ${auditTotalCount} events`
+                : `${auditEvents.length} events`}
+            </span>
           </div>
 
           {loading ? (

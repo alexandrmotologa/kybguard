@@ -654,3 +654,220 @@ def test_ubo_preview_accepts_directors_fallback(tmp_path: Path) -> None:
     assert data["fallback_triggered"] is True
     assert data["ubos"][0]["entity_name"] == "Claire Moreau"
     assert data["ubos"][0]["control_basis"] == "senior_management_fallback"
+
+
+# ------------------------------------------------------------------ Regression Tests (Audit Pass 2)
+
+
+@pytest.mark.parametrize(
+    ("raw_query", "expected_core"),
+    [
+        ("AB Trading", "ab trading"),
+        ("SE Energy", "se energy"),
+        ("The Company Store", "the company store"),
+        ("Apex Holding S.R.L.", "apex"),
+        ("S.R.L.", "s r l"),
+    ],
+)
+def test_legal_suffix_stripping_trailing_only(raw_query: str, expected_core: str) -> None:
+    norm = normalize_entity_name(raw_query)
+    assert norm.normalized_core == expected_core
+
+
+def test_deterministic_memo_notes_extra_discrepancies_and_gemini_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kybguard.ai_client import _build_prompt, build_deterministic_memo
+    from kybguard.models import DiscrepancyFinding
+
+    ubo = resolve_ubo_graph("Drift GmbH", [])
+    discs = [
+        DiscrepancyFinding(
+            code="address_drift",
+            severity="MEDIUM",
+            title=f"Drift {idx}",
+            field="address",
+            declared_value="A",
+            registry_value="B",
+            detail=f"Detail {idx}",
+        )
+        for idx in range(7)
+    ]
+    memo = build_deterministic_memo("Drift GmbH", "DE", 60, "HIGH", ubo, [], discs)
+    assert any("+2 more" in factor for factor in memo.key_risk_factors)
+
+    prompt = _build_prompt("Drift GmbH", "DE", 60, "HIGH", ubo, [], discs)
+    assert "untrusted data" in prompt.lower()
+    assert "<dossier_facts>" in prompt
+
+    captured: list[httpx.Request] = []
+
+    class FakeClient:
+        def __init__(self, timeout: float = 8.0) -> None:
+            self.timeout = timeout
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(self, url: str, **kwargs: object) -> httpx.Response:
+            headers = kwargs.get("headers") or {}
+            req = httpx.Request("POST", url, headers=headers)  # type: ignore[arg-type]
+            captured.append(req)
+            body = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "headline": "Gemini headline",
+                                            "summary": "Gemini summary text.",
+                                            "key_risk_factors": ["Risk 1"],
+                                            "recommended_checks": ["Check 1"],
+                                            "confidence_note": "Gemini note",
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+            return httpx.Response(200, json=body, request=req)
+
+    monkeypatch.setattr("kybguard.ai_client.httpx.Client", FakeClient)
+    settings = _make_settings(tmp_path, gemini_api_key="gm-test-secret-header-key")
+    llm_memo = generate_compliance_memo(settings, "Drift GmbH", "DE", 10, "LOW", ubo, [], [])
+    assert llm_memo.source == "gemini"
+    assert len(captured) == 1
+    assert "key=" not in str(captured[0].url)
+    assert captured[0].headers.get("x-goog-api-key") == "gm-test-secret-header-key"
+
+
+def test_rescreen_reopens_approved_dossier_and_audit_header(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings, auto_seed=False)
+    client = TestClient(app)
+
+    create_resp = client.post(
+        "/api/dossiers",
+        json={
+            "workspace_id": "test-desk",
+            "declared": {
+                "company_name": "Helios Freight BV",
+                "registration_id": "KVK-99887766",
+                "jurisdiction": "NL",
+                "address": "Damrak 10, Amsterdam",
+                "iban": "NL91ABNA0417164300",
+                "directors": ["Bram Vermeer"],
+            },
+            "registry": {
+                "company_name": "Helios Freight BV",
+                "registration_id": "KVK-99887766",
+                "jurisdiction": "NL",
+                "address": "Damrak 10, Amsterdam",
+                "directors": ["Bram Vermeer"],
+            },
+            "ownership_edges": [
+                {
+                    "owner_name": "Bram Vermeer",
+                    "owner_type": "natural_person",
+                    "target_name": "Helios Freight BV",
+                    "ownership_pct": "100",
+                }
+            ],
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    dossier_id = created["dossier_id"]
+    assert created["status"] == "cleared"
+
+    approved = client.post(
+        f"/api/dossiers/{dossier_id}/decision",
+        json={
+            "workspace_id": "test-desk",
+            "decision": "approved",
+            "reviewer_name": "Elena Dumitru",
+            "decision_note": "Clean initial onboarding check with verified Dutch extract.",
+        },
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    wl_resp = client.post(
+        "/api/watchlist",
+        json={
+            "workspace_id": "test-desk",
+            "entity_name": "Bram Vermeer",
+            "entity_type": "pep",
+            "country": "NL",
+            "program": "Internal Escalation Watch",
+        },
+    )
+    assert wl_resp.status_code == 201
+
+    rescreen_resp = client.post(
+        f"/api/dossiers/{dossier_id}/rescreen",
+        params={"workspace_id": "test-desk"},
+    )
+    assert rescreen_resp.status_code == 200
+    rescreened = rescreen_resp.json()
+    assert rescreened["risk_tier"] == "HIGH"
+    assert rescreened["status"] == "escalated_hold"
+    assert rescreened["risk_score"] >= 65
+
+    audit_resp = client.get("/api/audit", params={"workspace_id": "test-desk", "limit": 2})
+    assert audit_resp.status_code == 200
+    assert int(audit_resp.headers["X-Total-Count"]) >= 4
+    events = audit_resp.json()
+    assert events[0]["event_type"] == "dossier.rescreened"
+    assert events[0]["details"]["reopened_from_approved"] is True
+
+
+def test_sqlite_hybrid_watchlist_retains_lexical_match_beyond_limit(tmp_path: Path) -> None:
+    from kybguard.storage import KybStorage
+
+    settings = _make_settings(tmp_path)
+    storage = KybStorage(settings)
+    for idx in range(55):
+        storage.add_watchlist_entry(
+            workspace_id="test-desk",
+            entity_name=f"Filler Alpha {idx} GmbH",
+            entity_type="entity",
+            country="DE",
+            program="Synthetic Load",
+            list_source="CUSTOM_INTERNAL",
+        )
+    target = storage.add_watchlist_entry(
+        workspace_id="test-desk",
+        entity_name="Zedora Maritime Holdings Ltd",
+        entity_type="entity",
+        country="CY",
+        program="Exact Lexical Check",
+        list_source="CUSTOM_INTERNAL",
+    )
+    candidates = storage.query_watchlist_candidates("test-desk", "Zedora Maritime", limit=5)
+    assert any(c["id"] == target.id for c in candidates)
+    assert all("embedding" not in c for c in candidates)
+    storage.close()
+
+
+def test_supabase_storage_reuses_http_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kybguard.storage import KybStorage
+
+    monkeypatch.setattr(KybStorage, "_ensure_supabase_seed_watchlist", lambda self: None)
+    settings = _make_settings(
+        tmp_path,
+        supabase_url="https://example.supabase.co",
+        supabase_service_role_key="fake-test-key",
+    )
+    storage = KybStorage(settings)
+    c1 = storage._client()
+    c2 = storage._client()
+    assert c1 is c2
+    storage.close()

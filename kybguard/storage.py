@@ -58,10 +58,23 @@ class KybStorage:
         self._mem_limiter = InMemoryRateLimiter()
         self._sqlite_lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
+        self._http_client: httpx.Client | None = None
         if self.backend == "sqlite":
             self._init_sqlite()
         else:
+            self._http_client = httpx.Client(
+                timeout=httpx.Timeout(10.0, connect=5.0),
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
             self._ensure_supabase_seed_watchlist()
+
+    def close(self) -> None:
+        if self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     # ------------------------------------------------------------------ SQLite setup
 
@@ -212,37 +225,46 @@ class KybStorage:
     def _sb_url(self, path: str) -> str:
         return f"{self.settings.supabase_url}/rest/v1/{path.lstrip('/')}"
 
+    def _client(self) -> httpx.Client:
+        if self._http_client is None:
+            self._http_client = httpx.Client(
+                timeout=httpx.Timeout(10.0, connect=5.0),
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+        return self._http_client
+
     def _ensure_supabase_seed_watchlist(self) -> None:
         try:
-            with httpx.Client(timeout=8.0) as client:
-                rows = []
-                for item in SEED_WATCHLIST_RECORDS:
-                    name = str(item["entity_name"])
-                    norm = normalize_entity_name(name)
-                    emb = embed_entity_text(name)
-                    rows.append(
-                        {
-                            "id": str(item["id"]),
-                            "workspace_id": GLOBAL_WATCHLIST_WORKSPACE,
-                            "list_source": str(item["list_source"]),
-                            "entity_name": name,
-                            "normalized_name": norm.normalized_full,
-                            "normalized_core": norm.normalized_core,
-                            "entity_type": str(item["entity_type"]),
-                            "country": str(item["country"]),
-                            "program": str(item["program"]),
-                            "is_synthetic": bool(item.get("is_synthetic", True)),
-                            "embedding": format_pgvector(emb),
-                        }
-                    )
-                resp = client.post(
-                    self._sb_url("kybguard_watchlist"),
-                    headers=self._sb_headers(prefer="resolution=ignore-duplicates,return=minimal"),
-                    params={"on_conflict": "id"},
-                    json=rows,
+            client = self._client()
+            rows = []
+            for item in SEED_WATCHLIST_RECORDS:
+                name = str(item["entity_name"])
+                norm = normalize_entity_name(name)
+                emb = embed_entity_text(name)
+                rows.append(
+                    {
+                        "id": str(item["id"]),
+                        "workspace_id": GLOBAL_WATCHLIST_WORKSPACE,
+                        "list_source": str(item["list_source"]),
+                        "entity_name": name,
+                        "normalized_name": norm.normalized_full,
+                        "normalized_core": norm.normalized_core,
+                        "entity_type": str(item["entity_type"]),
+                        "country": str(item["country"]),
+                        "program": str(item["program"]),
+                        "is_synthetic": bool(item.get("is_synthetic", True)),
+                        "embedding": format_pgvector(emb),
+                    }
                 )
-                if resp.status_code >= 400:
-                    logger.warning("Supabase watchlist seed returned %s: %s", resp.status_code, resp.text)
+            resp = client.post(
+                self._sb_url("kybguard_watchlist"),
+                headers=self._sb_headers(prefer="resolution=ignore-duplicates,return=minimal"),
+                params={"on_conflict": "id"},
+                json=rows,
+                timeout=8.0,
+            )
+            if resp.status_code >= 400:
+                logger.warning("Supabase watchlist seed returned %s: %s", resp.status_code, resp.text)
         except httpx.HTTPError as exc:
             logger.warning("Supabase watchlist seed failed: %s", exc)
 
@@ -264,14 +286,14 @@ class KybStorage:
                 self._conn.commit()
             return
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(
-                self._sb_url("kybguard_workspaces"),
-                headers=self._sb_headers(prefer="resolution=ignore-duplicates,return=minimal"),
-                params={"on_conflict": "workspace_id"},
-                json=[{"workspace_id": workspace_id, "label": label, "is_demo": is_demo}],
-            )
-            resp.raise_for_status()
+        resp = self._client().post(
+            self._sb_url("kybguard_workspaces"),
+            headers=self._sb_headers(prefer="resolution=ignore-duplicates,return=minimal"),
+            params={"on_conflict": "workspace_id"},
+            json=[{"workspace_id": workspace_id, "label": label, "is_demo": is_demo}],
+            timeout=8.0,
+        )
+        resp.raise_for_status()
 
     def consume_rate_limit(
         self, bucket_key: str, limit: int, window_seconds: int = 60
@@ -279,21 +301,21 @@ class KybStorage:
         if self.backend == "sqlite":
             return self._mem_limiter.consume(bucket_key, limit, window_seconds)
         try:
-            with httpx.Client(timeout=4.0) as client:
-                resp = client.post(
-                    self._sb_url("rpc/kybguard_consume_rate_limit"),
-                    headers=self._sb_headers(),
-                    json={
-                        "p_bucket_key": bucket_key,
-                        "p_limit": limit,
-                        "p_window_seconds": window_seconds,
-                    },
-                )
-                resp.raise_for_status()
-                rows = resp.json()
-                if rows:
-                    row = rows[0]
-                    return bool(row["allowed"]), int(row["current_count"]), int(row["retry_after_seconds"])
+            resp = self._client().post(
+                self._sb_url("rpc/kybguard_consume_rate_limit"),
+                headers=self._sb_headers(),
+                json={
+                    "p_bucket_key": bucket_key,
+                    "p_limit": limit,
+                    "p_window_seconds": window_seconds,
+                },
+                timeout=4.0,
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            if rows:
+                row = rows[0]
+                return bool(row["allowed"]), int(row["current_count"]), int(row["retry_after_seconds"])
         except httpx.HTTPError as exc:
             logger.warning("Supabase rate limit RPC fallback: %s", exc)
         return self._mem_limiter.consume(bucket_key, limit, window_seconds)
@@ -332,18 +354,18 @@ class KybStorage:
                 for r in rows
             ]
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.get(
-                self._sb_url("kybguard_watchlist"),
-                headers=self._sb_headers(),
-                params={
-                    "select": "id,workspace_id,list_source,entity_name,normalized_name,normalized_core,entity_type,country,program,is_synthetic,created_at",
-                    "workspace_id": f"in.({GLOBAL_WATCHLIST_WORKSPACE},{workspace_id})",
-                    "order": "is_synthetic.asc,entity_name.asc",
-                },
-            )
-            resp.raise_for_status()
-            return [WatchlistEntry.model_validate(item) for item in resp.json()]
+        resp = self._client().get(
+            self._sb_url("kybguard_watchlist"),
+            headers=self._sb_headers(),
+            params={
+                "select": "id,workspace_id,list_source,entity_name,normalized_name,normalized_core,entity_type,country,program,is_synthetic,created_at",
+                "workspace_id": f"in.({GLOBAL_WATCHLIST_WORKSPACE},{workspace_id})",
+                "order": "is_synthetic.asc,entity_name.asc",
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return [WatchlistEntry.model_validate(item) for item in resp.json()]
 
     def query_watchlist_candidates(
         self, workspace_id: str, query: str, limit: int = 12
@@ -364,10 +386,17 @@ class KybStorage:
                     (GLOBAL_WATCHLIST_WORKSPACE, workspace_id),
                 )
                 rows = cur.fetchall()
+            cap = max(1, min(limit, 50))
+            query_tokens = set(norm.tokens)
             scored: list[dict[str, object]] = []
             for r in rows:
                 emb = json.loads(r["embedding"])
                 cos = cosine_similarity(query_vec, emb)
+                row_core = str(r["normalized_core"] or "")
+                row_tokens = set(row_core.split()) if row_core else set()
+                token_hits = len(query_tokens & row_tokens) if query_tokens else 0
+                exact_sub = bool(norm.normalized_core and norm.normalized_core in row_core)
+                lexical_rank = float(token_hits) + (2.0 if exact_sub else 0.0)
                 scored.append(
                     {
                         "id": r["id"],
@@ -380,26 +409,41 @@ class KybStorage:
                         "country": r["country"],
                         "program": r["program"],
                         "is_synthetic": bool(r["is_synthetic"]),
-                        "embedding": emb,
                         "cosine_similarity": cos,
+                        "lexical_rank": lexical_rank,
                     }
                 )
-            scored.sort(key=lambda x: -float(x["cosine_similarity"]))  # type: ignore[arg-type]
-            return scored[: max(1, min(limit, 50))]
-
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(
-                self._sb_url("rpc/kybguard_match_watchlist"),
-                headers=self._sb_headers(),
-                json={
-                    "p_workspace_id": workspace_id,
-                    "p_query_embedding": format_pgvector(query_vec),
-                    "p_query_text": norm.normalized_core,
-                    "p_limit": max(1, min(limit, 50)),
-                },
+            # Combine top vector hits with lexical hits so exact token matches are never dropped.
+            vec_top = sorted(scored, key=lambda x: -float(x["cosine_similarity"]))[:cap]  # type: ignore[arg-type]
+            lex_top = sorted(
+                (x for x in scored if float(x["lexical_rank"]) > 0.0),  # type: ignore[arg-type]
+                key=lambda x: (-float(x["lexical_rank"]), -float(x["cosine_similarity"])),  # type: ignore[arg-type]
+            )[:cap]
+            merged_by_id: dict[str, dict[str, object]] = {}
+            for item in lex_top + vec_top:
+                merged_by_id.setdefault(str(item["id"]), item)
+            merged = list(merged_by_id.values())
+            merged.sort(
+                key=lambda x: (
+                    -max(float(x["cosine_similarity"]), 0.8 if float(x["lexical_rank"]) > 0.0 else 0.0),  # type: ignore[arg-type]
+                    -float(x["cosine_similarity"]),  # type: ignore[arg-type]
+                )
             )
-            resp.raise_for_status()
-            return list(resp.json())
+            return merged[:cap]
+
+        resp = self._client().post(
+            self._sb_url("rpc/kybguard_match_watchlist"),
+            headers=self._sb_headers(),
+            json={
+                "p_workspace_id": workspace_id,
+                "p_query_embedding": format_pgvector(query_vec),
+                "p_query_text": norm.normalized_core,
+                "p_limit": max(1, min(limit, 50)),
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return list(resp.json())
 
     def add_watchlist_entry(
         self,
@@ -468,17 +512,17 @@ class KybStorage:
             "is_synthetic": False,
             "embedding": format_pgvector(emb),
         }
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(
-                self._sb_url("kybguard_watchlist"),
-                headers=self._sb_headers(prefer="return=representation"),
-                json=[row],
-            )
-            resp.raise_for_status()
-            created = resp.json()[0]
-            created.pop("embedding", None)
-            created.pop("tsv", None)
-            return WatchlistEntry.model_validate(created)
+        resp = self._client().post(
+            self._sb_url("kybguard_watchlist"),
+            headers=self._sb_headers(prefer="return=representation"),
+            json=[row],
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        created = resp.json()[0]
+        created.pop("embedding", None)
+        created.pop("tsv", None)
+        return WatchlistEntry.model_validate(created)
 
     def delete_watchlist_entry(self, workspace_id: str, entry_id: str) -> bool:
         if self.backend == "sqlite":
@@ -494,18 +538,18 @@ class KybStorage:
                 self._conn.commit()
                 return cur.rowcount > 0
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.delete(
-                self._sb_url("kybguard_watchlist"),
-                headers=self._sb_headers(prefer="return=representation"),
-                params={
-                    "id": f"eq.{entry_id}",
-                    "workspace_id": f"eq.{workspace_id}",
-                    "is_synthetic": "eq.false",
-                },
-            )
-            resp.raise_for_status()
-            return bool(resp.json())
+        resp = self._client().delete(
+            self._sb_url("kybguard_watchlist"),
+            headers=self._sb_headers(prefer="return=representation"),
+            params={
+                "id": f"eq.{entry_id}",
+                "workspace_id": f"eq.{workspace_id}",
+                "is_synthetic": "eq.false",
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return bool(resp.json())
 
     # ------------------------------------------------------------------ Dossiers
 
@@ -648,26 +692,28 @@ class KybStorage:
             if skip_if_exists
             else "return=representation"
         )
-        with httpx.Client(timeout=10.0) as client:
-            params = {"on_conflict": "dossier_id"} if skip_if_exists else None
-            resp = client.post(
-                self._sb_url("kybguard_dossiers"),
-                headers=self._sb_headers(prefer=prefer_header),
-                params=params,
-                json=[payload],
+        client = self._client()
+        params = {"on_conflict": "dossier_id"} if skip_if_exists else None
+        resp = client.post(
+            self._sb_url("kybguard_dossiers"),
+            headers=self._sb_headers(prefer=prefer_header),
+            params=params,
+            json=[payload],
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if skip_if_exists and not rows:
+            return None
+        if nodes_rows:
+            n_resp = client.post(
+                self._sb_url("kybguard_ubo_nodes"),
+                headers=self._sb_headers(prefer="return=minimal"),
+                json=nodes_rows,
+                timeout=10.0,
             )
-            resp.raise_for_status()
-            rows = resp.json()
-            if skip_if_exists and not rows:
-                return None
-            if nodes_rows:
-                n_resp = client.post(
-                    self._sb_url("kybguard_ubo_nodes"),
-                    headers=self._sb_headers(prefer="return=minimal"),
-                    json=nodes_rows,
-                )
-                n_resp.raise_for_status()
-            return self._row_to_dossier(rows[0])
+            n_resp.raise_for_status()
+        return self._row_to_dossier(rows[0])
 
     def list_dossiers(
         self,
@@ -702,14 +748,14 @@ class KybStorage:
                 params_sb["status"] = f"eq.{status}"
             if risk_tier:
                 params_sb["risk_tier"] = f"eq.{risk_tier}"
-            with httpx.Client(timeout=8.0) as client:
-                resp = client.get(
-                    self._sb_url("kybguard_dossiers"),
-                    headers=self._sb_headers(),
-                    params=params_sb,
-                )
-                resp.raise_for_status()
-                records = [self._row_to_dossier(r) for r in resp.json()]
+            resp = self._client().get(
+                self._sb_url("kybguard_dossiers"),
+                headers=self._sb_headers(),
+                params=params_sb,
+                timeout=8.0,
+            )
+            resp.raise_for_status()
+            records = [self._row_to_dossier(r) for r in resp.json()]
 
         if query and query.strip():
             q = query.strip().lower()
@@ -734,19 +780,19 @@ class KybStorage:
                 row = cur.fetchone()
             return self._row_to_dossier(row) if row else None
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.get(
-                self._sb_url("kybguard_dossiers"),
-                headers=self._sb_headers(),
-                params={
-                    "workspace_id": f"eq.{workspace_id}",
-                    "dossier_id": f"eq.{dossier_id}",
-                    "limit": "1",
-                },
-            )
-            resp.raise_for_status()
-            rows = resp.json()
-            return self._row_to_dossier(rows[0]) if rows else None
+        resp = self._client().get(
+            self._sb_url("kybguard_dossiers"),
+            headers=self._sb_headers(),
+            params={
+                "workspace_id": f"eq.{workspace_id}",
+                "dossier_id": f"eq.{dossier_id}",
+                "limit": "1",
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return self._row_to_dossier(rows[0]) if rows else None
 
     def update_dossier_decision(
         self,
@@ -773,25 +819,77 @@ class KybStorage:
                     return None
             return self.get_dossier(workspace_id, dossier_id)
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.patch(
-                self._sb_url("kybguard_dossiers"),
-                headers=self._sb_headers(prefer="return=representation"),
-                params={
-                    "workspace_id": f"eq.{workspace_id}",
-                    "dossier_id": f"eq.{dossier_id}",
-                },
-                json={
-                    "status": status,
-                    "reviewer_name": reviewer_name,
-                    "decision_note": decision_note,
-                    "decided_at": now,
-                    "updated_at": now,
-                },
-            )
-            resp.raise_for_status()
-            rows = resp.json()
-            return self._row_to_dossier(rows[0]) if rows else None
+        resp = self._client().patch(
+            self._sb_url("kybguard_dossiers"),
+            headers=self._sb_headers(prefer="return=representation"),
+            params={
+                "workspace_id": f"eq.{workspace_id}",
+                "dossier_id": f"eq.{dossier_id}",
+            },
+            json={
+                "status": status,
+                "reviewer_name": reviewer_name,
+                "decision_note": decision_note,
+                "decided_at": now,
+                "updated_at": now,
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return self._row_to_dossier(rows[0]) if rows else None
+
+    def update_dossier_rescreen(
+        self,
+        dossier: DossierRecord,
+    ) -> DossierRecord | None:
+        now = utc_now_iso()
+        if self.backend == "sqlite":
+            assert self._conn is not None
+            with self._sqlite_lock:
+                cur = self._conn.execute(
+                    """
+                    UPDATE kybguard_dossiers
+                    SET screening_results = ?, compliance_memo = ?, risk_score = ?,
+                        risk_tier = ?, status = ?, updated_at = ?
+                    WHERE workspace_id = ? AND dossier_id = ?
+                    """,
+                    (
+                        json.dumps([r.model_dump() for r in dossier.screening_results]),
+                        dossier.compliance_memo.model_dump_json(),
+                        dossier.risk_score,
+                        dossier.risk_tier,
+                        dossier.status,
+                        now,
+                        dossier.workspace_id,
+                        dossier.dossier_id,
+                    ),
+                )
+                self._conn.commit()
+                if cur.rowcount == 0:
+                    return None
+            return self.get_dossier(dossier.workspace_id, dossier.dossier_id)
+
+        resp = self._client().patch(
+            self._sb_url("kybguard_dossiers"),
+            headers=self._sb_headers(prefer="return=representation"),
+            params={
+                "workspace_id": f"eq.{dossier.workspace_id}",
+                "dossier_id": f"eq.{dossier.dossier_id}",
+            },
+            json={
+                "screening_results": [r.model_dump() for r in dossier.screening_results],
+                "compliance_memo": dossier.compliance_memo.model_dump(),
+                "risk_score": dossier.risk_score,
+                "risk_tier": dossier.risk_tier,
+                "status": dossier.status,
+                "updated_at": now,
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return self._row_to_dossier(rows[0]) if rows else None
 
     # ------------------------------------------------------------------ Audit log & webhooks
 
@@ -827,23 +925,23 @@ class KybStorage:
                 created_at=now,
             )
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(
-                self._sb_url("kybguard_audit_log"),
-                headers=self._sb_headers(prefer="return=representation"),
-                json=[
-                    {
-                        "id": event_id,
-                        "workspace_id": workspace_id,
-                        "dossier_id": dossier_id,
-                        "event_type": event_type,
-                        "actor": actor,
-                        "details": details,
-                    }
-                ],
-            )
-            resp.raise_for_status()
-            return AuditEventRecord.model_validate(resp.json()[0])
+        resp = self._client().post(
+            self._sb_url("kybguard_audit_log"),
+            headers=self._sb_headers(prefer="return=representation"),
+            json=[
+                {
+                    "id": event_id,
+                    "workspace_id": workspace_id,
+                    "dossier_id": dossier_id,
+                    "event_type": event_type,
+                    "actor": actor,
+                    "details": details,
+                }
+            ],
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return AuditEventRecord.model_validate(resp.json()[0])
 
     def list_audit_events(
         self,
@@ -884,14 +982,14 @@ class KybStorage:
         }
         if dossier_id:
             params_sb["dossier_id"] = f"eq.{dossier_id}"
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.get(
-                self._sb_url("kybguard_audit_log"),
-                headers=self._sb_headers(),
-                params=params_sb,
-            )
-            resp.raise_for_status()
-            return [AuditEventRecord.model_validate(r) for r in resp.json()]
+        resp = self._client().get(
+            self._sb_url("kybguard_audit_log"),
+            headers=self._sb_headers(),
+            params=params_sb,
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return [AuditEventRecord.model_validate(r) for r in resp.json()]
 
     def count_audit_events(self, workspace_id: str) -> int:
         if self.backend == "sqlite":
@@ -904,18 +1002,18 @@ class KybStorage:
             return int(row["cnt"]) if row else 0
 
         try:
-            with httpx.Client(timeout=6.0) as client:
-                resp = client.get(
-                    self._sb_url("kybguard_audit_log"),
-                    headers=self._sb_headers(prefer="count=exact"),
-                    params={"select": "id", "workspace_id": f"eq.{workspace_id}", "limit": "1"},
-                )
-                resp.raise_for_status()
-                content_range = resp.headers.get("content-range", "")
-                if "/" in content_range:
-                    total_str = content_range.split("/")[-1]
-                    if total_str.isdigit():
-                        return int(total_str)
+            resp = self._client().get(
+                self._sb_url("kybguard_audit_log"),
+                headers=self._sb_headers(prefer="count=exact"),
+                params={"select": "id", "workspace_id": f"eq.{workspace_id}", "limit": "1"},
+                timeout=6.0,
+            )
+            resp.raise_for_status()
+            content_range = resp.headers.get("content-range", "")
+            if "/" in content_range:
+                total_str = content_range.split("/")[-1]
+                if total_str.isdigit():
+                    return int(total_str)
         except httpx.HTTPError as exc:
             logger.warning("Supabase audit count fallback: %s", exc)
         return len(self.list_audit_events(workspace_id, limit=300))
@@ -972,29 +1070,29 @@ class KybStorage:
                 created_at=now,
             )
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(
-                self._sb_url("kybguard_webhook_outbox"),
-                headers=self._sb_headers(prefer="return=representation"),
-                json=[
-                    {
-                        "id": record_id,
-                        "workspace_id": workspace_id,
-                        "dossier_id": dossier_id,
-                        "target_url": target_url,
-                        "event_type": event_type,
-                        "payload": payload,
-                        "signature": signature,
-                        "status": status,
-                        "http_status": http_status,
-                        "error_message": error_message,
-                    }
-                ],
-            )
-            resp.raise_for_status()
-            data = resp.json()[0]
-            data.pop("payload", None)
-            return WebhookDispatchRecord.model_validate(data)
+        resp = self._client().post(
+            self._sb_url("kybguard_webhook_outbox"),
+            headers=self._sb_headers(prefer="return=representation"),
+            json=[
+                {
+                    "id": record_id,
+                    "workspace_id": workspace_id,
+                    "dossier_id": dossier_id,
+                    "target_url": target_url,
+                    "event_type": event_type,
+                    "payload": payload,
+                    "signature": signature,
+                    "status": status,
+                    "http_status": http_status,
+                    "error_message": error_message,
+                }
+            ],
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()[0]
+        data.pop("payload", None)
+        return WebhookDispatchRecord.model_validate(data)
 
     def list_webhook_dispatches(self, workspace_id: str, dossier_id: str) -> list[WebhookDispatchRecord]:
         if self.backend == "sqlite":
@@ -1026,17 +1124,17 @@ class KybStorage:
                 for r in rows
             ]
 
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.get(
-                self._sb_url("kybguard_webhook_outbox"),
-                headers=self._sb_headers(),
-                params={
-                    "select": "id,workspace_id,dossier_id,target_url,event_type,signature,status,http_status,error_message,created_at",
-                    "workspace_id": f"eq.{workspace_id}",
-                    "dossier_id": f"eq.{dossier_id}",
-                    "order": "created_at.desc",
-                    "limit": "30",
-                },
-            )
-            resp.raise_for_status()
-            return [WebhookDispatchRecord.model_validate(r) for r in resp.json()]
+        resp = self._client().get(
+            self._sb_url("kybguard_webhook_outbox"),
+            headers=self._sb_headers(),
+            params={
+                "select": "id,workspace_id,dossier_id,target_url,event_type,signature,status,http_status,error_message,created_at",
+                "workspace_id": f"eq.{workspace_id}",
+                "dossier_id": f"eq.{dossier_id}",
+                "order": "created_at.desc",
+                "limit": "30",
+            },
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return [WebhookDispatchRecord.model_validate(r) for r in resp.json()]

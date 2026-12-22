@@ -14,6 +14,7 @@ import {
   fetchDossiers,
   fetchOverview,
   fetchWebhooks,
+  rescreenDossier,
   seedWorkspace,
 } from "@/lib/api";
 import { formatDateTime } from "@/lib/scenarios";
@@ -38,12 +39,15 @@ export default function ComplianceDeskPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
+  const [rescreening, setRescreening] = useState(false);
+  const [rescreenNotice, setRescreenNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [refreshTick, setRefreshTick] = useState(0);
 
   function selectDossier(id: string) {
     setSelectedId(id);
+    setRescreenNotice(null);
     const url = new URL(window.location.href);
     url.searchParams.set("dossier", id);
     window.history.replaceState(null, "", url.toString());
@@ -116,6 +120,32 @@ export default function ComplianceDeskPage() {
   function handleDossierUpdated(updated: DossierRecord) {
     setDossiers((prev) => prev.map((d) => (d.dossier_id === updated.dossier_id ? updated : d)));
     void fetchOverview(DEFAULT_WORKSPACE).then(setOverview).catch(() => undefined);
+  }
+
+  async function handleRescreen() {
+    if (!selected) return;
+    setRescreening(true);
+    setRescreenNotice(null);
+    setError(null);
+    const prevScore = selected.risk_score;
+    const prevStatus = selected.status;
+    try {
+      const updated = await rescreenDossier(selected.dossier_id, DEFAULT_WORKSPACE);
+      handleDossierUpdated(updated);
+      if (updated.risk_score !== prevScore || updated.status !== prevStatus) {
+        setRescreenNotice(
+          `Re-screened against current watchlist: risk score ${prevScore} to ${updated.risk_score}, status ${prevStatus} to ${updated.status}.`,
+        );
+      } else {
+        setRescreenNotice(
+          `Re-screened against current watchlist: risk score (${updated.risk_score}/100) and status (${updated.status}) unchanged.`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to re-screen dossier.");
+    } finally {
+      setRescreening(false);
+    }
   }
 
   function handleWebhookRecorded(record: WebhookDispatchRecord) {
@@ -333,8 +363,30 @@ export default function ComplianceDeskPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <StatusPill status={selected.status} />
                         <TierPill tier={selected.risk_tier} score={selected.risk_score} />
+                        <button
+                          type="button"
+                          onClick={handleRescreen}
+                          disabled={rescreening}
+                          className="nowrap-control inline-flex items-center gap-1.5 rounded border border-rule-strong bg-paper px-2.5 py-1 text-xs font-medium text-navy transition-colors hover:border-navy hover:bg-parchment disabled:opacity-60"
+                        >
+                          {rescreening ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>Re-screen</span>
+                        </button>
                       </div>
                     </div>
+
+                    {rescreenNotice ? (
+                      <div
+                        role="status"
+                        className="mt-3 rounded border border-navy/25 bg-paper px-3 py-2 text-xs text-navy"
+                      >
+                        {rescreenNotice}
+                      </div>
+                    ) : null}
 
                     <div className="mt-4 border-t border-rule pt-4">
                       <h3 className="text-sm font-semibold text-navy">{selected.compliance_memo.headline}</h3>

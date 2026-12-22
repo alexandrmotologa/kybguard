@@ -59,6 +59,43 @@ def _csv_safe(value: object) -> str:
     return text
 
 
+def _collect_screening_subjects(
+    declared: Any,
+    registry: Any,
+    ubo_summary: UboSummary,
+) -> list[tuple[str, str]]:
+    """Deduplicate screening subjects across applicant, directors, and UBO graph nodes."""
+    subjects: list[tuple[str, str]] = []
+    seen_lower: set[str] = set()
+
+    def add_subject(name: str, role: str) -> None:
+        clean = name.strip()
+        if not clean:
+            return
+        key = clean.lower()
+        if key in seen_lower:
+            return
+        seen_lower.add(key)
+        subjects.append((clean, role))
+
+    add_subject(declared.company_name, "applicant")
+    if registry.company_name.strip().lower() != declared.company_name.strip().lower():
+        add_subject(registry.company_name, "registry_legal_name")
+
+    for node in ubo_summary.nodes:
+        if node.entity_type == "applicant":
+            continue
+        role = "ubo" if node.is_ubo else node.entity_type
+        add_subject(node.entity_name, role)
+
+    for director in declared.directors:
+        add_subject(director, "declared_director")
+    for director in registry.directors:
+        add_subject(director, "registry_director")
+
+    return subjects
+
+
 def _run_dossier_pipeline(
     storage: KybStorage,
     settings: Settings,
@@ -88,34 +125,7 @@ def _run_dossier_pipeline(
         ubo_summary=ubo_summary,
     )
 
-    # Deduplicate screening subjects across applicant, directors, and UBO graph nodes.
-    subjects: list[tuple[str, str]] = []
-    seen_lower: set[str] = set()
-
-    def add_subject(name: str, role: str) -> None:
-        clean = name.strip()
-        if not clean:
-            return
-        key = clean.lower()
-        if key in seen_lower:
-            return
-        seen_lower.add(key)
-        subjects.append((clean, role))
-
-    add_subject(req.declared.company_name, "applicant")
-    if req.registry.company_name.strip().lower() != req.declared.company_name.strip().lower():
-        add_subject(req.registry.company_name, "registry_legal_name")
-
-    for node in ubo_summary.nodes:
-        if node.entity_type == "applicant":
-            continue
-        role = "ubo" if node.is_ubo else node.entity_type
-        add_subject(node.entity_name, role)
-
-    for director in req.declared.directors:
-        add_subject(director, "declared_director")
-    for director in req.registry.directors:
-        add_subject(director, "registry_director")
+    subjects = _collect_screening_subjects(req.declared, req.registry, ubo_summary)
 
     screening_results: list[SubjectScreeningResult] = []
     for subj_name, subj_role in subjects:
@@ -350,6 +360,79 @@ def create_app(
             raise HTTPException(status_code=404, detail="Dossier not found.")
         return record
 
+    @app.post("/api/dossiers/{dossier_id}/rescreen", response_model=DossierRecord)
+    def rescreen_dossier(
+        request: Request,
+        dossier_id: str,
+        workspace_id: str | None = Query(default=None),
+    ) -> DossierRecord:
+        enforce_rate_limit(request, "rescreen")
+        ws = _validate_workspace_id(workspace_id, cfg.default_workspace)
+        existing = storage.get_dossier(ws, dossier_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Dossier not found.")
+
+        subjects = _collect_screening_subjects(
+            existing.declared_payload, existing.registry_payload, existing.ubo_summary
+        )
+        screening_results: list[SubjectScreeningResult] = []
+        for subj_name, subj_role in subjects:
+            candidates = storage.query_watchlist_candidates(ws, subj_name, limit=50)
+            screening_results.append(screen_name_against_entries(subj_name, subj_role, candidates, limit=5))
+
+        risk_score, risk_tier, computed_status = compute_risk_assessment(
+            screening_results=screening_results,
+            discrepancies=existing.discrepancies,
+            ubo_summary=existing.ubo_summary,
+        )
+        memo = generate_compliance_memo(
+            settings=cfg,
+            company_name=existing.company_name,
+            jurisdiction=existing.jurisdiction,
+            risk_score=risk_score,
+            risk_tier=risk_tier,
+            ubo_summary=existing.ubo_summary,
+            screening_results=screening_results,
+            discrepancies=existing.discrepancies,
+        )
+
+        # Re-open approved dossiers automatically when a newly added hit pushes risk to HIGH.
+        reopened_from_approved = existing.status == "approved" and risk_tier == "HIGH"
+        if existing.reviewer_name is None or reopened_from_approved:
+            next_status = computed_status
+        else:
+            next_status = existing.status
+
+        updated_record = existing.model_copy(
+            update={
+                "screening_results": screening_results,
+                "compliance_memo": memo,
+                "risk_score": risk_score,
+                "risk_tier": risk_tier,
+                "status": next_status,
+            }
+        )
+        saved = storage.update_dossier_rescreen(updated_record)
+        if not saved:
+            raise HTTPException(status_code=404, detail="Dossier not found.")
+
+        storage.record_audit_event(
+            workspace_id=ws,
+            event_type="dossier.rescreened",
+            actor="compliance-analyst",
+            dossier_id=dossier_id,
+            details={
+                "previous_score": existing.risk_score,
+                "new_score": saved.risk_score,
+                "previous_tier": existing.risk_tier,
+                "new_tier": saved.risk_tier,
+                "previous_status": existing.status,
+                "new_status": saved.status,
+                "reopened_from_approved": reopened_from_approved,
+            },
+        )
+        return saved
+
     @app.post("/api/dossiers/{dossier_id}/decision", response_model=DossierRecord)
     def record_decision(
         request: Request,
@@ -544,12 +627,16 @@ def create_app(
 
     @app.get("/api/audit", response_model=list[AuditEventRecord])
     def list_audit(
+        response: Response,
         workspace_id: str | None = Query(default=None),
         dossier_id: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=300),
     ) -> list[AuditEventRecord]:
         ws = _validate_workspace_id(workspace_id, cfg.default_workspace)
-        return storage.list_audit_events(ws, dossier_id=dossier_id, limit=limit)
+        events = storage.list_audit_events(ws, dossier_id=dossier_id, limit=limit)
+        if not dossier_id:
+            response.headers["X-Total-Count"] = str(storage.count_audit_events(ws))
+        return events
 
     @app.get("/api/dossiers/export/csv")
     def export_dossiers_csv(workspace_id: str | None = Query(default=None)) -> StreamingResponse:

@@ -34,9 +34,9 @@ _TRANSLIT_TABLE = str.maketrans(_EU_TRANSLITERATIONS)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
-# Sorted longest first so multi-word suffixes strip cleanly.
+# Sorted longest first so multi-word suffixes strip cleanly from the end of a legal name.
 _LEGAL_SUFFIX_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(rf"(?:^|\s){pattern}(?=\s|$)")
+    re.compile(rf"(?:^|\s){pattern}$")
     for pattern in (
         r"sp\s+z\s+o\s+o",
         r"s\s+r\s+l",
@@ -124,12 +124,15 @@ def fold_european_text(value: str) -> str:
 
 def _strip_legal_suffixes(normalized_full: str) -> str:
     core = normalized_full
-    # Repeat because entities sometimes combine suffixes (e.g. "Holding GmbH").
-    for _ in range(2):
+    # Repeat because entities sometimes combine suffixes (e.g. "Holding GmbH" or "Holdings AG").
+    for _ in range(4):
         updated = core
         for pattern in _LEGAL_SUFFIX_PATTERNS:
-            updated = pattern.sub(" ", updated)
-        updated = _MULTI_SPACE_RE.sub(" ", updated).strip()
+            candidate = pattern.sub("", updated)
+            candidate = _MULTI_SPACE_RE.sub(" ", candidate).strip()
+            if candidate and candidate != updated:
+                updated = candidate
+                break
         if not updated or updated == core:
             break
         core = updated
